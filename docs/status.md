@@ -1,5 +1,22 @@
 # 功能完成度与验收状态
 
+## 2026-12-13 POSIX 磁盘探测与客户端节点列表
+
+- Windows / Python 3.11.14，在 `abb9689` 上先运行补丁中的解析与探测用例，两个新增用例均失败。
+  中文表头被识别为挂载点，可用量缺失时触发了零空间告警。
+- 修复后以下离线回归 **54 passed**，`ruff check --no-cache src tests tools` 通过。
+  覆盖中文表头、损坏或缺失的字段、带空格的挂载点、旧快照中的未知值，以及多个挂载点中确有一个剩余量为零的情况。
+
+```powershell
+python -B -X utf8 -m pytest tests/unit/test_parsers.py tests/unit/test_disk_probe.py tests/unit/test_gpu_scheduling.py tests/unit/test_ssh_and_scripts.py tests/e2e/test_mcp_stdio.py tests/e2e/test_ssh_slurm_workflow.py::test_node_inspection_over_ssh -m "not integration" -p no:cacheprovider -ra
+```
+
+- CLI 磁盘 **PASS**。在一台中文环境的 SSH 工作站上只读执行 `rcf node inspect NODE --refresh`，
+  修复前报告 0.0 GiB，修复后与远端 `df -Pk` 按 GiB 换算到一位小数一致。
+  `df -hP` 确认工作目录与探测路径同盘，独立数据盘不参与该最小值计算。
+- Codex MCP 节点识别 **PASS**。当前客户端两次调用 `compute_list_nodes` 都返回唯一的目标节点，
+  SSH 别名和工作目录匹配。未重启服务，未验证长驻进程加载新代码，也未增加配置热重载。
+
 ## 2026-11-26 托管运行报告与工作树整理
 
 ### 静态报告

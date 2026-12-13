@@ -64,7 +64,7 @@ def build_probe_script(*, include_slurm: bool = True) -> str:
         'echo "@@meminfo"',
         "head -n 12 /proc/meminfo 2>/dev/null || true",
         'echo "@@df"',
-        'df -Pk "$HOME" /tmp 2>/dev/null || true',
+        'LC_ALL=C df -Pk "$HOME" /tmp 2>/dev/null || true',
         'echo "@@gpu_tool"',
         "command -v nvidia-smi 2>/dev/null || true",
         'echo "@@gpu"',
@@ -133,6 +133,10 @@ class PosixRemoteProbe:
         )
 
 
+def min_available_kb(disks: list[DiskInfo]) -> int | None:
+    return min((d.avail_kb for d in disks if d.avail_kb is not None), default=None)
+
+
 def assemble_snapshot(
     *,
     node: NodeSpec,
@@ -173,8 +177,9 @@ def assemble_snapshot(
         checks.append(Check(name="memory", status=ProbeStatus.WARN, detail="/proc/meminfo unavailable"))
 
     disks = parsers.parse_df(sections.get("df", ""))
-    if disks:
-        smallest = min((d.avail_kb or 0) for d in disks) / 1024 / 1024
+    free_kb = min_available_kb(disks)
+    if free_kb is not None:
+        smallest = free_kb / 1024 / 1024
         checks.append(
             Check(
                 name="disk",

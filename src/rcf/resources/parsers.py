@@ -99,20 +99,21 @@ def parse_df(text: str) -> list[DiskInfo]:
 
     disks: list[DiskInfo] = []
     for line in text.splitlines():
-        line = line.strip()
-        if not line or line.lower().startswith("filesystem"):
-            continue
-        fields = line.split()
+        fields = line.split(maxsplit=5)
         if len(fields) < 6:
             continue
-        # -P guarantees one record per line: fs, 1k-blocks, used, avail, capacity, mount
-        mount = " ".join(fields[5:])
+        # POSIX data rows have three integer block counts and a percentage.
+        # Screen these fields before parsing to skip headers in any locale.
+        if not all(re.fullmatch(r"-?[0-9]+", value) for value in fields[1:4]):
+            continue
+        if not re.fullmatch(r"-?[0-9]+%", fields[4]):
+            continue
         disks.append(
             DiskInfo(
-                path=mount,
-                total_kb=_int(fields[1]),
-                used_kb=_int(fields[2]),
-                avail_kb=_int(fields[3]),
+                path=fields[5].strip(),
+                total_kb=int(fields[1]),
+                used_kb=int(fields[2]),
+                avail_kb=int(fields[3]),
             )
         )
     return disks

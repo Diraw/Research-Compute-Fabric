@@ -59,7 +59,7 @@ def build_script(*, work_root: str, token: str, has_scheduler: bool) -> str:
         'then echo work=write-ok; else echo work=write-fail; fi',
         '  if [ "$(cat "$dir/probe" 2>/dev/null)" = probe ]; then echo work=read-ok; '
         'else echo work=read-fail; fi',
-        "  echo work_avail_kb=$(df -Pk \"$dir\" 2>/dev/null | tail -n 1 | awk '{print $4}')",
+        "  echo work_avail_kb=$(LC_ALL=C df -Pk \"$dir\" 2>/dev/null | tail -n 1 | awk '{print $4}')",
         '  rm -rf "$dir" && echo cleanup=ok || echo cleanup=fail',
         "else",
         "  echo work=mkdir-fail",

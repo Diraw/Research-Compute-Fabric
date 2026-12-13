@@ -72,6 +72,13 @@ env = { RCF_HOME = "C:/Users/you/.rcf" }
 
 验证：`rcf mcp tools` 查看当前版本的工具清单；在 Agent 里问「列出所有计算节点」应当返回 JSON。
 
+stdio 服务启动时读取节点配置。`rcf node inspect NODE --refresh` 仅刷新资源探测。
+若 `rcf node list` 可见新增节点，当前客户端的 `compute_list_nodes` 却缺少它，先核对两端的
+`RCF_HOME`，再在该客户端重连 RCF MCP 并重新调用 `compute_list_nodes`，核对节点 ID 和 SSH 别名。
+
+POSIX 远端磁盘探测报告 `$HOME` 与 `/tmp` 所在文件系统中最小的已知可用量。
+若工作目录或数据目录位于其他挂载点，用 `df -hP` 单独核对相应路径。
+
 ## 3. 工具清单
 
 设计文档里的点号名字（`compute.list_nodes`）在多数客户端不合法（名字只允许 `[A-Za-z0-9_-]`），

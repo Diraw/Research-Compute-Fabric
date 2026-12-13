@@ -73,6 +73,20 @@ def test_df_parses_every_mount():
     assert disks[0].avail_kb == 57400000
 
 
+def test_df_ignores_localized_header_and_incomplete_rows():
+    rows = (
+        "文件系统 1024的块 已用 可用 容量 挂载点\n"
+        "/dev/nvme0n1p2 1966788624 42968084 1823839384 3% /\n"
+        "/dev/sdd1 9000000 1000 - 1% /missing\n"
+        "/dev/sdd2 9000000 1000 8000KB 1% /units\n"
+        "/dev/sdd3 9000000 1000 8000 - /malformed\n"
+        "/dev/sdd4 9000000 1000 8000 1%\n"
+        "/dev/sdc1 9000000 9000000 0 100% /scratch drive\n"
+    )
+    disks = parsers.parse_df(rows)
+    assert [(d.path, d.avail_kb) for d in disks] == [("/", 1823839384), ("/scratch drive", 0)]
+
+
 def test_nvidia_smi_parses_gpu_and_processes_by_uuid():
     gpus = parsers.parse_nvidia_smi_gpus(GPU_CSV)
     assert len(gpus) == 2

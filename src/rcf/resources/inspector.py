@@ -26,7 +26,7 @@ from ..core.models import (
 )
 from ..core.nodeops import NodeOps
 from ..core.runner import Runner
-from .probes import LocalProbe, PosixRemoteProbe, ProbeOutcome
+from .probes import LocalProbe, PosixRemoteProbe, ProbeOutcome, min_available_kb
 
 #: Shared-memory use above this fraction counts as "the device is in use".
 GPU_MEMORY_BUSY_FRACTION = 0.05
@@ -456,12 +456,13 @@ class ResourceInspector:
                     )
                 )
         if disk_kb is not None and disk_kb > 0:
-            free = min((d.avail_kb or 0) for d in snapshot.disks) if snapshot.disks else 0
+            free = min_available_kb(snapshot.disks)
+            available = "free space unknown" if free is None else f"{free / 1024 / 1024:.1f} GiB free"
             checks.append(
                 Check(
                     name="disk_capacity",
-                    status=ProbeStatus.OK if free >= disk_kb else ProbeStatus.WARN,
-                    detail=f"{free / 1024 / 1024:.1f} GiB free, {disk_kb / 1024 / 1024:.1f} GiB requested",
+                    status=ProbeStatus.OK if free is not None and free >= disk_kb else ProbeStatus.WARN,
+                    detail=f"{available}, {disk_kb / 1024 / 1024:.1f} GiB requested",
                 )
             )
         return checks

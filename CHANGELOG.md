@@ -15,6 +15,9 @@ behavior, and every entry states the verification boundary.
 
 ### Fixed
 
+- POSIX disk probes use the C locale and validate disk rows before reporting
+  available space. Translated headers and incomplete rows no longer produce
+  a false zero-space warning. Real zero-space rows still trigger a warning.
 - Linux environment planning and pre-apply inspection can now check managed
   prefixes under search-only directories (such as a shared home root with mode
   0711) without requiring directory-list permission. The guard uses `O_PATH`

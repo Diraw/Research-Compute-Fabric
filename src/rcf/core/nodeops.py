@@ -98,7 +98,7 @@ class NodeOps:
                 return shutil.disk_usage(probe).free // 1024
             except OSError:  # pragma: no cover
                 return None
-        result = self._shell(node, f"df -Pk {_q(path)} 2>/dev/null | tail -n 1", timeout=30)
+        result = self._shell(node, f"LC_ALL=C df -Pk {_q(path)} 2>/dev/null | tail -n 1", timeout=30)
         disks = parsers.parse_df(result.stdout)
         return disks[0].avail_kb if disks else None
 
