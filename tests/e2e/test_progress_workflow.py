@@ -63,9 +63,12 @@ with Reporter(total=args.steps, min_interval_seconds=0.1) as progress:
             time.sleep(0.2)
     else:
         progress.update(0, force=True)
-        for step in range(1, args.steps + 1):
-            time.sleep(0.05)
-            progress.update(step, finished=step == args.steps)
+        # Simulate five steps per wakeup. Keep 50 ms of work per step without
+        # accumulating one scheduling delay for every individual step.
+        for start in range(0, args.steps, 5):
+            completed = min(start + 5, args.steps)
+            time.sleep(0.05 * (completed - start))
+            progress.update(completed, finished=completed == args.steps)
         out = pathlib.Path(os.environ["RCF_OUTPUT_DIR"])
         out.mkdir(parents=True, exist_ok=True)
         (out / "result.json").write_text(json.dumps({"steps": args.steps}), encoding="utf-8")

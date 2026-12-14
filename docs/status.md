@@ -2,6 +2,8 @@
 
 ## 2026-12-14 进度测试的启动与观测时序
 
+`f468d41` 的两组 Windows CI 都通过。[macOS / Python 3.12](https://github.com/Diraw/Research-Compute-Fabric/actions/runs/49319166181/job/151757312699) 的 50 步小任务在 4.88 秒时仅到第 49 步，触发 5 秒试跑上限。Windows CPython 3.12.10 上给模拟工作负载的每次休眠增加 55 毫秒，复现退出码 124。将模拟等待合并为每 5 步一次，保留每步 50 毫秒的总工作量、实测进度、试跑时限、正式任务和结果断言。同一注入下通过，正常执行 `python -B -m pytest -p no:cacheprovider tests/e2e/test_progress_workflow.py --tb=short -ra` 8 项通过。
+
 在 `cd2a4c1` 的 [Windows / Python 3.12 作业](https://github.com/Diraw/Research-Compute-Fabric/actions/runs/49317205294/job/151750361865) 中，原严格哈希用例通过，两个进度用例失败。Windows CPython 3.12.10 本地分别在首次进度读取前等待 0.7 秒、在测试 worker 建立 reporter 前等待 1.15 秒，复现同样的两条断言失败。第二项是可复现的触发条件，远端日志未记录实际采样跨度，不能据此断定远端耗时。
 
 在相同延迟下复测两项均通过。进度异常用例等待运行状态与进度同时满足条件。校准用例使用 5 秒试跑并检查采样达到一半时长。保留进程存活、退出码、超时、校准和预算断言，未修改生产校准规则。CI 将 `test_progress_workflow.py` 移入已有串行组，见[开发规范](development.md)。
