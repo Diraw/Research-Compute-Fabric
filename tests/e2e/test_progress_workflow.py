@@ -188,7 +188,10 @@ def test_measured_pilot_calibrates_matching_large_formal_budget_without_dispatch
         assert checks(formal_before)["runtime_calibration"]["status"] == "fail"
         assert svc.store.get_run(formal_before["run_id"]) is None
 
-        pilot = svc.plan_run(request(pilot_seconds=2))
+        # The deadline includes interpreter startup, but calibration requires
+        # reporter samples spanning at least half of the pilot duration.
+        pilot_seconds = 5
+        pilot = svc.plan_run(request(pilot_seconds=pilot_seconds))
         assert pilot["progress_contract"]["total_param"] == "steps"
         assert pilot["progress_contract"]["completion_condition"] == COMPLETION
         assert pilot["progress_total"] == LARGE_TOTAL
@@ -217,21 +220,22 @@ def test_measured_pilot_calibrates_matching_large_formal_budget_without_dispatch
         assert terminal["progress"]["run_state"] == "failed"
         run_dir = Path(terminal["handle"]["workdir"])
         watchdog = json.loads((run_dir / "pilot.json").read_text(encoding="utf-8"))
-        assert watchdog["timed_out"] is True and watchdog["timeout_seconds"] == 2
+        assert watchdog["timed_out"] is True and watchdog["timeout_seconds"] == pilot_seconds
         assert watchdog["exit_code"] == 124
-        assert 1.9 <= watchdog["elapsed_seconds"] < 8
+        assert pilot_seconds - 0.1 <= watchdog["elapsed_seconds"] < 8
         samples = [json.loads(line) for line in (run_dir / "progress.jsonl").read_text(
             encoding="utf-8").splitlines()]
         assert len(samples) >= 3 and all(sample["total"] == LARGE_TOTAL for sample in samples)
+        assert samples[-1]["elapsed_seconds"] >= pilot_seconds * 0.5
         assert samples[-1]["completed"] < LARGE_TOTAL
         assert not samples[-1]["finished"]
 
         evidence = ProgressStore(svc.store).calibration(pilot["calibration_key"])
         assert evidence is not None
         assert evidence["run_id"] == run_id and evidence["evidence_verified"] is True
-        assert evidence["pilot_seconds"] == 2 and evidence["total"] == LARGE_TOTAL
+        assert evidence["pilot_seconds"] == pilot_seconds and evidence["total"] == LARGE_TOTAL
         assert evidence["samples"] == len(samples)
-        assert 2 < evidence["estimated_total_seconds_upper"] < 10_000
+        assert pilot_seconds < evidence["estimated_total_seconds_upper"] < 10_000
 
         enough = svc.plan_run(request(runtime_budget_seconds=10_000))
         too_small = svc.plan_run(request(runtime_budget_seconds=1))
@@ -310,7 +314,7 @@ def test_reporting_anomalies_never_change_real_run_state(tmp_path: Path, mode: s
         elif mode == "invalid":
             view = eventually(
                 lambda: svc.get_run(run_id, refresh=True),
-                lambda value: "progress_evidence_invalid" in {
+                lambda value: value["state"] == "running" and "progress_evidence_invalid" in {
                     alert["code"] for alert in value["progress"]["alerts"]
                 } and any("missing required progress fields" in error
                           for error in value["progress"]["evidence_errors"]),
@@ -318,7 +322,9 @@ def test_reporting_anomalies_never_change_real_run_state(tmp_path: Path, mode: s
         else:
             view = eventually(
                 lambda: svc.get_run(run_id, refresh=True),
-                lambda value: value["progress"]["completed"] == LARGE_TOTAL,
+                # The reporter can finish a phase between a pending executor
+                # snapshot and the subsequent progress read in get_run.
+                lambda value: value["state"] == "running" and value["progress"]["completed"] == LARGE_TOTAL,
             )
             assert view["progress"]["fraction"] == 1
             assert "awaiting run state" in view["progress"]["reason"]

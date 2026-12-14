@@ -7,8 +7,8 @@
 ```bash
 uv sync
 uv run pytest -m "not integration" -p no:cacheprovider  # 离线全套，最终统计以 docs/status.md 为准
-uv run pytest -n 2 --dist loadgroup -m "not integration" --ignore=tests/integration --ignore=tests/e2e/test_pilot_workflow.py --ignore=tests/unit/test_runner.py -p no:cacheprovider
-uv run pytest tests/e2e/test_pilot_workflow.py tests/unit/test_runner.py -p no:cacheprovider
+uv run pytest -n 2 --dist loadgroup -m "not integration" --ignore=tests/integration --ignore=tests/e2e/test_pilot_workflow.py --ignore=tests/e2e/test_progress_workflow.py --ignore=tests/unit/test_runner.py -p no:cacheprovider
+uv run pytest tests/e2e/test_pilot_workflow.py tests/e2e/test_progress_workflow.py tests/unit/test_runner.py -p no:cacheprovider
 uv run ruff check --no-respect-gitignore src tests
 uv build --offline            # 修改后检查 wheel/sdist 内确实包含 src/rcf/runs
 uv run rcf --home <某个测试 home> doctor
