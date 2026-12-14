@@ -68,7 +68,8 @@ def test_cancel_after_restart_stops_owned_descendant(tmp_path):
         "import os,time,pathlib\n"
         "pathlib.Path('child.pid').write_text(str(os.getpid()))\n"
         "for i in range(200):\n"
-        "    pathlib.Path('heartbeat').write_text(str(i))\n"
+        "    pathlib.Path('heartbeat.tmp').write_text(str(i))\n"
+        "    os.replace('heartbeat.tmp', 'heartbeat')\n"
         "    time.sleep(0.1)\n", encoding="utf-8")
     parent = "import subprocess,sys,time; subprocess.Popen([sys.executable,'child.py']); time.sleep(20)"
     receipt = executor.submit(JobSpec(
@@ -91,6 +92,7 @@ def test_cancel_after_restart_stops_owned_descendant(tmp_path):
     assert result.state.value == "cancelled"
     assert restarted.status(handle).state.value == "cancelled"
     heartbeat = (tmp_path / "heartbeat").read_bytes()
+    assert heartbeat.isdigit()
     time.sleep(0.3)
     assert (tmp_path / "heartbeat").read_bytes() == heartbeat
     pid = int((tmp_path / "child.pid").read_text())

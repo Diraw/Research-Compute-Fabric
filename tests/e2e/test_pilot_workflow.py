@@ -57,6 +57,8 @@ def test_local_short_deadline_kills_child_and_preserves_progress(tmp_path):
     # progress.
     # Both processes stay alive, and on POSIX the child ignores TERM to prove
     # the watchdog escalates for the group after its leader has already exited.
+    # The watchdog can interrupt any write. Replace the last complete pulse
+    # atomically so termination cannot truncate the evidence we check below.
     child = tmp_path / "child.py"
     child.write_text(
         "import os, signal, time\n"
@@ -64,7 +66,8 @@ def test_local_short_deadline_kills_child_and_preserves_progress(tmp_path):
         "if os.name != 'nt': signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         "Path('child.pid').write_text(str(os.getpid()))\n"
         "while True:\n"
-        "    Path('heartbeat').write_text(str(time.monotonic()))\n"
+        "    Path('heartbeat.tmp').write_text(str(time.monotonic()))\n"
+        "    os.replace('heartbeat.tmp', 'heartbeat')\n"
         "    time.sleep(0.05)\n", encoding="utf-8",
     )
     parent = tmp_path / "parent.py"
@@ -122,7 +125,8 @@ def test_watchdog_tracks_descendants_after_immediate_parent_exit(tmp_path, child
         "Path('orphan.pid').write_text(str(os.getpid()))\n"
         "start = time.monotonic()\n"
         f"while time.monotonic() - start < {child_seconds}:\n"
-        "    Path('orphan.heartbeat').write_text(str(time.monotonic()))\n"
+        "    Path('orphan.heartbeat.tmp').write_text(str(time.monotonic()))\n"
+        "    os.replace('orphan.heartbeat.tmp', 'orphan.heartbeat')\n"
         "    time.sleep(0.025)\n"
         "Path('orphan.finished').write_text('completed')\n", encoding="utf-8")
     parent = tmp_path / "parent.py"

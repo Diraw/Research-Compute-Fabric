@@ -1,5 +1,11 @@
 # 功能完成度与验收状态
 
+## 2026-12-14 子进程终止测试的心跳落盘
+
+`3c9af4f` 的 [Ubuntu 3.12](https://github.com/Diraw/Research-Compute-Fabric/actions/runs/49320351354/job/151761571756) 与 [macOS 3.12](https://github.com/Diraw/Research-Compute-Fabric/actions/runs/49320351354/job/151761572588) 都在超时杀掉子进程后未读到非空心跳。Windows CPython 3.12.10 上，在第二次写入打开文件后暂停 8 秒，让 5 秒看门狗在写入中途终止进程，原测试复现空文件。测试子进程改用同目录临时文件和原子替换后，相同中断下上一次心跳完整，只有临时文件为空。退出码、后代终止与心跳停止仍须验证。未改生产执行器。
+
+`python -B -m pytest -p no:cacheprovider tests/e2e/test_pilot_workflow.py tests/unit/test_local_executor_shell.py --tb=short -ra` 本机 13 项通过。
+
 ## 2026-12-14 进度测试的启动与观测时序
 
 `f468d41` 的两组 Windows CI 都通过。[macOS / Python 3.12](https://github.com/Diraw/Research-Compute-Fabric/actions/runs/49319166181/job/151757312699) 的 50 步小任务在 4.88 秒时仅到第 49 步，触发 5 秒试跑上限。Windows CPython 3.12.10 上给模拟工作负载的每次休眠增加 55 毫秒，复现退出码 124。将模拟等待合并为每 5 步一次，保留每步 50 毫秒的总工作量、实测进度、试跑时限、正式任务和结果断言。同一注入下通过，正常执行 `python -B -m pytest -p no:cacheprovider tests/e2e/test_progress_workflow.py --tb=short -ra` 8 项通过。
