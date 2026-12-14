@@ -1190,6 +1190,7 @@ def run_plan(
     command: str | None = typer.Option(None, "--command", help="Override the project entrypoint."),
     param: list[str] = typer.Option([], "--param", help="key=value (repeatable)."),
     allow_shared_gpu: bool = typer.Option(False, "--allow-shared-gpu"),
+    gpu1_guard: bool = typer.Option(False, "--gpu1-guard", help="Use configured lab-hpc gpu1 UUID guard."),
     pilot_seconds: int | None = typer.Option(
         None, "--pilot-seconds", min=1, max=300, help="Calibration pilot with a hard watchdog (1..300 seconds).",
     ),
@@ -1250,6 +1251,7 @@ def run_plan(
                 "time_minutes": minutes,
                 "partition": partition,
                 "allow_shared_gpu": allow_shared_gpu,
+                "gpu1_guard": gpu1_guard,
             },
         )
         _emit(state, _service(state).plan_run(request), human)
@@ -1274,6 +1276,7 @@ def run_sweep(
     partition: str | None = typer.Option(None, "--partition"),
     command: str | None = typer.Option(None, "--command"),
     allow_shared_gpu: bool = typer.Option(False, "--allow-shared-gpu"),
+    gpu1_guard: bool = typer.Option(False, "--gpu1-guard", help="Use configured lab-hpc gpu1 UUID guard."),
     max_runs: int = typer.Option(200, "--max-runs", help="Refuse grids larger than this."),
     yes: bool = typer.Option(False, "--yes", help="Submit after planning; without it nothing runs."),
 ) -> None:
@@ -1357,6 +1360,7 @@ def run_sweep(
                 "time_minutes": minutes,
                 "partition": partition,
                 "allow_shared_gpu": allow_shared_gpu,
+                "gpu1_guard": gpu1_guard,
             },
         )
         plan = service.plan_sweep(request, grid_values, max_runs=max_runs)
@@ -1428,6 +1432,14 @@ def run_status(
                 ("diagnosis", (payload.get("diagnosis") or {}).get("message")),
             ],
         )
+        guard = ((payload.get("handle") or {}).get("extra") or {}).get("gpu1_guard")
+        if guard:
+            typer.echo(f"  gpu1 {guard['mode']} winner={guard.get('winner') or '-'}")
+            for slot, item in guard["candidates"].items():
+                typer.echo(f"    {slot} id={item.get('id', '-')} {item.get('uuid') or '-'} "
+                           f"{item.get('reason', '')} {item.get('scheduler', '')}")
+            if guard.get("submission_error"):
+                typer.echo(f"    {guard['submission_error']}")
         if isinstance(payload.get("progress"), dict):
             _progress_human(payload)
         if payload.get("contract_violation"):

@@ -682,6 +682,10 @@ class RunPlanner:
             preamble=preamble,
             where=where,
         )
+        if req.gpu1_guard:
+            from ..executors.gpu1 import guard_check
+
+            checks.append(guard_check(node, req, partition, command))
         if partition and req.gpus and not req.partition:
             checks.append(
                 Check(
@@ -754,6 +758,7 @@ class RunPlanner:
                     else None
                 ),
                 "requirements": req.model_dump(mode="json"),
+                **({"gpu1": [c.data for c in checks if c.name == "gpu1_guard"]} if req.gpu1_guard else {}),
             },
             length=20,
         )

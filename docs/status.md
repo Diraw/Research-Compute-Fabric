@@ -221,6 +221,28 @@ python -B -X utf8 -m pytest tests/unit/test_parsers.py tests/unit/test_disk_prob
 | 真实路径集成（opt-in） | `tests/integration/`、`test_readonly_smoke.py`、`test_local_submit.py`、`test_remote_submit.py` | 默认 skip；2026-11-04 只读 smoke 已在两个真实节点通过，隔离 home 的真实本机 60 秒全链路通过；2026-11-07 远端 cancel（运行中与排队中各一次）在 lab-hpc 真机通过；集成模板改为轮询终态 |
 | 公开材料隐私 | `tools/publication_check.py`、`test_publication_hygiene.py` | 启发式，不扫描 Git 历史，不证明无秘密 |
 
+### 2.1 2026-12-14 lab-hpc gpu1 单卡临时保护
+
+基于 `5408927` 的独立分支，使用 [专用配置](gpu1-guard.md)。生产配置、长驻 MCP、项目脚本和 Slurm/GRES 均未改动。控制端为 Windows / CPython 3.11.14，设置 `RCF_IT=0`，`PYTHONPATH` 指向本工作树的 src。
+
+```powershell
+python -B -m pytest tests/unit/test_gpu1_policy.py tests/unit/test_progress_surfaces.py tests/e2e/test_gpu1_guard.py -p no:cacheprovider --tb=short -ra
+python -B -m pytest -p no:cacheprovider -m "not integration" -n 2 --ignore=tests/integration --ignore=tests/e2e/test_pilot_workflow.py --ignore=tests/unit/test_runner.py --tb=short -ra
+python -B -m pytest -p no:cacheprovider -m "not integration" tests/e2e/test_pilot_workflow.py tests/unit/test_runner.py --tb=short -ra
+ruff check --no-cache src tests tools examples
+git diff --cached --check
+python -B -X utf8 tools/publication_check.py --source . --include-code --json
+python -B -X utf8 tools/release_check.py --source .
+```
+
+- 主套件 1190 通过、20 项平台跳过（224.69 秒），加上独立计时组共 **1212 通过、20 跳过、0 失败**。Ruff、Git 空白检查、公开材料扫描和离线 wheel/sdist 构建及隔离安装均通过，安装后列出 33 个 MCP 工具。未发布。
+- 专项 85 项通过，包含 CLI/MCP 既有参数回归。mock Slurm 运行真实 Bash 包装脚本和独立进程，模拟 CUDA 结果，另用驱动桩覆盖可见数、UUID 和错误码。覆盖好卡先到、坏卡先到、双好卡并发、探针失败、排队截止、占卡超时、拒绝第二次提交、回执丢失、取消与重启、单候选。断言正式目录进入次数和求解启动次数，复查终态、回传及证据不全时的 unknown。
+- 本机计时组 22 项串行通过。早期运行有一次本机 pilot 的状态时序失败、一次心跳文件为空，使用独立临时目录复跑通过，未修改该测试或本机执行器。主套件运行期间调整了恢复指针的赋值位置和条件判断顺序，调整后在单独临时目录复跑 85 项专项全部通过，未重复计入总数。
+- **现场只做一次双候选空作业**。Slurm 20.11.8，确认 gpu1 空闲，GPU 分区无排队作业，已有 gpu2 作业。隔离 home 通过 `RcfService.plan_run`、`submit_run(confirm=True)`、重新打开服务后 `get_run`、`run_manifest`、`fetch_results(confirm=True)` 验收。计划无阻塞，run 为 `run_20261214T142219Z_8c0424`。每份 1 CPU、1 GiB、1 GPU、墙钟 1 分钟，排队 40 秒、占卡等待 8 秒，使用共享 Python 3.14.10。入口仅将 Slurm ID 写入 `winner.txt`。
+- `sacct -P -n -j 272702,272703 -o JobID,State,ExitCode,NodeList,Elapsed,AllocTRES%80` 确认两个分配均在 gpu1，各 1 GPU，分配行各 3 秒。**272702** 经 CUDA 核验通过，COMPLETED 0:0。**272703** 在 UUID 返回前因 lost_race 被取消，CANCELLED，batch 步 0:15。保留 UUID 未知，未把败者当成坏卡。收尾 `squeue -h -p gpu -o '%T|%N'` 只剩原有 gpu2 作业。
+- 回传一个 7 字节文件，内容为胜者 ID 和换行。manifest、拷贝收据、独立远端与本地复核的 SHA-256 均为 `deb5b18b5d6adc68a447cbf18b77571f021be152562f5cd348ea717fec0e4b44`。现场收据保留败者最后阶段 probing 和 CANCELLED，随后细化控制端显示并对同一对作业只读复查为 probe_interrupted。远端 helper 与分支源码 SHA-256 相同。
+- **边界**。现场没有确认命中坏卡，坏卡分支、同时验证两张好卡、排队和部分提交失败、父任务取消及单候选为 mock 证据。未做科研求解、长时稳定性或其他集群验收。管理员隔离后将 `mode` 改为 `verify` 并重新计划。
+
 ## 3. 最终验收记录
 
 修复涵盖清理副本/真实归属/声明输入、路径链接写入、取消身份、环境权限与路径、试跑后代、

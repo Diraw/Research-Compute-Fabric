@@ -543,6 +543,7 @@ def build_server(home: str | None = None, *, actor: str = "mcp") -> MCPServer:
         partition: str | None = None,
         command_override: str | None = None,
         allow_shared_gpu: bool = False,
+        gpu1_guard: bool = False,
         pilot_seconds: Annotated[int | None, Field(ge=1, le=300, strict=True)] = None,
         runtime_budget_seconds: Annotated[
             float | None, Field(gt=0, allow_inf_nan=False, strict=True)
@@ -564,6 +565,7 @@ def build_server(home: str | None = None, *, actor: str = "mcp") -> MCPServer:
             time_minutes: Walltime limit (Slurm), not an ETA.
             partition: Slurm partition override.
             command_override: Replace the project entrypoint for this run.
+            gpu1_guard: Opt into configured lab-hpc gpu1 UUID guard for one exclusive GPU.
             allow_shared_gpu: Allow sharing a GPU already reserved by another RCF run.
             pilot_seconds: Calibration pilot seconds (1..300); hard watchdog applies on submission.
             runtime_budget_seconds: Positive planning/alert budget; no automatic cancellation of normal runs.
@@ -585,6 +587,7 @@ def build_server(home: str | None = None, *, actor: str = "mcp") -> MCPServer:
                 "time_minutes": time_minutes,
                 "partition": partition,
                 "allow_shared_gpu": allow_shared_gpu,
+                **({"gpu1_guard": True} if gpu1_guard else {}),
             },
         }
         return await runtime.run(runtime.service.plan_run, request)

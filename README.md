@@ -186,6 +186,7 @@ RCF **不是沙箱**。任务以当前账户权限运行；危险命令检测、
 | 文档 | 内容 |
 | --- | --- |
 | [文档索引](docs/README.md) | 按角色选择阅读路径 |
+| [gpu1 单卡 UUID 核验](docs/gpu1-guard.md) | lab-hpc 临时双候选、单候选及故障恢复，CLI 与 MCP 显式选择 |
 | [Agent 接入指南](docs/agent-guide.md) | CLI/MCP、配置、进度与存储工作流 |
 | [托管运行报告](#导出托管运行报告) | 生成静态 HTML，查看托管运行及失败与项目统计 |
 | [架构](docs/architecture.md) | 组件、模型、状态机与关键流程 |

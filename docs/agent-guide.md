@@ -43,6 +43,8 @@ fish/zsh/csh 都能用）、可写的 `work_root`、普通用户权限即可。
 接入一台新机器后先跑 **`rcf node selftest <node>`**（约 10 秒）：它验证 ssh、多行脚本、
 `work_root` 建/写/读/删、`python3`、GPU 和调度器，不提交任何作业。
 
+在 lab-hpc 的 gpu 分区需要将独占单卡任务限定到 gpu1 并核验 UUID 时，见 [gpu1 临时双候选与单候选](gpu1-guard.md)。需要节点配置和每次计划的显式选择。
+
 ## 2. 把 RCF 挂到 Agent 上
 
 RCF 是一个 **stdio MCP server**，命令是 `rcf mcp serve`（等价 `rcf-mcp`）。
