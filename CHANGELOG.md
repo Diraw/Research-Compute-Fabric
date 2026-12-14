@@ -8,6 +8,8 @@ behavior, and every entry states the verification boundary.
 
 ### Reliability and reproducibility
 
+- Fix false strict-input replacement errors on Windows when path and handle
+  timestamps differ. Keep independent change checks before and after hashing.
 - Bind local cancellation to the owning supervisor. Legacy jobs without an
   instance token require manual verification. Invalid exit markers stay unknown.
 - Bind GPU memory, leases and CUDA selection to the same device. Reject

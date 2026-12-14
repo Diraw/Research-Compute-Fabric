@@ -8,8 +8,14 @@ import stat
 import sys
 
 
-def _identity(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+def _identity(info, *, cross_api=False):
+    # On Windows 3.12+, lstat can report creation time as ctime while
+    # fstat reports change time. Compare birth times between APIs, and
+    # retain each API's own ctime across the read.
+    stamp = info.st_ctime_ns
+    if cross_api and os.name == "nt":
+        stamp = getattr(info, "st_birthtime_ns", stamp)
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, stamp)
 
 
 def _check(info):
@@ -20,14 +26,15 @@ def _check(info):
 def _digest(path, before):
     digest = hashlib.sha256()
     with open(path, "rb") as stream:
-        if _identity(before) != _identity(os.fstat(stream.fileno())):
+        opened = os.fstat(stream.fileno())
+        if _identity(before, cross_api=True) != _identity(opened, cross_api=True):
             raise ValueError("input replaced before hashing")
         while True:
             chunk = stream.read(1024 * 1024)
             if not chunk:
                 break
             digest.update(chunk)
-        if (_identity(before) != _identity(os.fstat(stream.fileno()))
+        if (_identity(opened) != _identity(os.fstat(stream.fileno()))
                 or _identity(before) != _identity(os.lstat(path))):
             raise ValueError("input changed while hashing")
     return digest.hexdigest()

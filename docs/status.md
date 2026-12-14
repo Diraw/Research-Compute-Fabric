@@ -1,5 +1,15 @@
 # 功能完成度与验收状态
 
+## 2026-12-14 Windows 严格输入校验修复
+
+合并提交 `c630dba` 的 [CI 失败日志](https://github.com/Diraw/Research-Compute-Fabric/actions/runs/49311789385/job/151731018765) 中，仅 Windows / Python 3.12 的严格复现端到端用例失败。Windows 本机 CPython 3.12.10 上复现了同类误报。初测 300 个新文件中，64 个文件的路径和句柄在原校验字段中仅 `st_ctime_ns` 不一致。跨接口比对在 Windows 有 `st_birthtime_ns` 时使用该字段，仍检查设备号、文件编号、大小和修改时间。读前读后分别用同一接口复查变更时间。
+
+```powershell
+python -B -m pytest -p no:cacheprovider tests/e2e/test_progress_workflow.py::test_strict_plan_to_manifest_and_dirty_rejection tests/unit/test_submission_preflight.py -k strict --tb=short -ra
+```
+
+新增的六个可重复反例与对照在修复前 3 失败、3 通过。修复后以上用例在 Windows CPython 3.12.10 和 3.11.14 各 12 通过。另在 3.12.10、3.11.14、3.14.2 各新建 300 个文件，对照独立计算的 SHA-256 全部匹配。以上为本机复测，跨平台结论见修复提交对应的 Actions 记录。
+
 ## 2026-12-14 main 合并验收
 
 在 `032da58` 上合并 `codex/gpu1-guard` 的 `1f5014a`。候选证据改变时保存新收据，状态和证据都不变时沿用主线的观测时间更新，避免重复写入旧句柄。

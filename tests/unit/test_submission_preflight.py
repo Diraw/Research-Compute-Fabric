@@ -341,6 +341,46 @@ def test_strict_scanner_rejects_traversal_and_changed_file(evidence, monkeypatch
     assert manifest is None and check.status.value == "fail"
 
 
+@pytest.mark.parametrize(
+    ("platform", "change", "expected"),
+    [
+        ("nt", "none", None),
+        ("nt", "inode", "replaced before"),
+        ("nt", "birth", "replaced before"),
+        ("nt", "handle_ctime", "changed while"),
+        ("nt", "path_ctime", "changed while"),
+        ("posix", "none", "replaced before"),
+    ],
+)
+def test_strict_digest_path_and_handle_timestamps(tmp_path, monkeypatch, platform, change, expected):
+    import hashlib
+    from types import SimpleNamespace
+
+    from rcf.core import input_hashes
+
+    path = tmp_path / "input"
+    path.write_bytes(b"abc")
+    # Model a file written after creation. Windows lstat and fstat can
+    # disagree on ctime even when device, inode, birth and mtime agree.
+    fields = dict(st_dev=1, st_ino=7, st_size=3, st_mtime_ns=20, st_birthtime_ns=10)
+    before = SimpleNamespace(**fields, st_ctime_ns=10)
+    after = SimpleNamespace(**fields, st_ctime_ns=11 if change == "path_ctime" else 10)
+    if change == "inode":
+        fields["st_ino"] += 1
+    if change == "birth":
+        fields["st_birthtime_ns"] += 1
+    opened = SimpleNamespace(**fields, st_ctime_ns=20)
+    finished = SimpleNamespace(**fields, st_ctime_ns=21 if change == "handle_ctime" else 20)
+    monkeypatch.setattr(input_hashes, "os", SimpleNamespace(
+        name=platform, fstat=Mock(side_effect=[opened, finished]), lstat=Mock(return_value=after),
+    ))
+    if expected:
+        with pytest.raises(ValueError, match=expected):
+            input_hashes._digest(path, before)
+    else:
+        assert input_hashes._digest(path, before) == hashlib.sha256(b"abc").hexdigest()
+
+
 def test_strict_remote_script_matches_local(tmp_path, bash_binary):
     import json
     import sys
