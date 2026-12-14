@@ -8,6 +8,7 @@ library so Windows works without a POSIX shell.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from ..executors.scripts import git_state_command
@@ -110,6 +111,35 @@ class NodeOps:
         result = self._shell(node, 'printf %s "$HOME"')
         found = result.stdout.strip()
         return found or None
+
+    def hash_inputs(
+        self, node: NodeSpec, cwd: str, patterns: list[str],
+    ) -> dict[str, list[tuple[str, int, str]]]:
+        """Use the same standalone scanner on the target and locally."""
+        from . import input_hashes
+
+        if not patterns:
+            return {}
+        if not self.is_remote(node):
+            return input_hashes.scan(cwd, patterns)
+        source = Path(input_hashes.__file__).read_text(encoding="utf-8")
+        script = (f"cd {_q(cwd)} || exit 1\n"
+                  f"python3 -I - {_q(json.dumps(patterns))} <<'RCF_INPUT_SCAN'\n"
+                  f"{source}\nRCF_INPUT_SCAN\n")
+        result = self._shell(node, script, timeout=300)
+        if not result.ok:
+            raise OSError("remote SHA-256 input scan failed: " + result.first_error_line())
+        entries = json.loads(result.stdout)
+        if not isinstance(entries, dict) or set(entries) != set(patterns):
+            raise ValueError("incomplete remote SHA-256 input scan")
+        for matches in entries.values():
+            if not isinstance(matches, list) or any(
+                not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
+                or type(row[1]) is not int or row[1] < 0 or not isinstance(row[2], str)
+                for row in matches
+            ):
+                raise ValueError("invalid remote SHA-256 input row")
+        return entries
 
     def resolve_inputs(
         self,

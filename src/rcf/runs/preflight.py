@@ -2,8 +2,8 @@
 
 This is drift detection, not strict immutability: the checkout, environment and
 inputs remain mutable, including after this check. Git's dirty flag cannot
-identify further edits to an already-dirty tree; input manifests hash file
-names/roots/sizes, not file contents. No extra content hashing is introduced.
+identify further edits to an already-dirty tree. Strict projects require a
+clean commit, environment fingerprint and per-file content digests.
 """
 
 from __future__ import annotations
@@ -44,6 +44,13 @@ def validate_plan(config: Config, planner: RunPlanner, plan: RunPlan) -> None:
         node = config.node(plan.node_id)
         project = config.project(plan.request.project_id)
         path = plan.project_path or plan.workdir
+        strict = project.reproducibility == "strict"
+        if strict != bool(plan.inputs and plan.inputs.mode == "sha256"):
+            raise _conflict(plan, "inputs", "reproducibility mode changed")
+        if strict and (not plan.git_commit or plan.git_dirty is not False
+                       or not plan.env_fingerprint or not plan.env_id
+                       or (project.commit and not plan.git_commit.startswith(project.commit))):
+            raise _conflict(plan, evidence, "strict code or environment evidence missing")
         if plan.git_commit or plan.inputs is not None:
             evidence = "project_path"
             current_path = project.path_for(node.id)
@@ -99,7 +106,7 @@ def validate_plan(config: Config, planner: RunPlanner, plan: RunPlan) -> None:
                 )
             if manifest.digest != plan.inputs.digest:
                 raise _conflict(
-                    plan, evidence, "declared input listing digest changed",
+                    plan, evidence, "declared input digest changed",
                     expected=plan.inputs.digest, current=manifest.digest,
                 )
     except Conflict as exc:

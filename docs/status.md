@@ -1,5 +1,48 @@
 # 功能完成度与验收状态
 
+## 2026-12-13 P0–P4 可靠性与严格复现
+
+基于 `5408927` 的本地工作树。Windows / CPython 3.11.14，临时 RCF home、本机测试子进程和模拟执行器。
+未触碰生产配置、存量 MCP 和真实节点。下方较早的记录按各自日期和代码版本理解。
+
+### 新增证据
+
+- **P0**。修改前对 P0 和 P1 的 11 个反例和对照做定向测试，10 失败、1 通过。修改后覆盖旧 PID、已结束任务、错误实例请求、
+  监督进程重连、子进程心跳停止和退出。GPU 模拟覆盖乱序、缺号、重复身份、显存门槛、租约和 CUDA 可见设备。
+- **P1**。持续 running 的任务刷新后立即回读不再陈旧，`reconcile(limit=1)` 可以依次处理两条旧记录。
+  无效退出标记保持 unknown，校正后才落终态并释放租约。Slurm 的 COMPLETED 也需要有效退出证据。
+  后台安装使用合成计划和真实本机 Python 子进程。测试在 CLI 退出后才放行步骤，分别核对返回码 0、7 和最终状态，
+  并验证错误凭据、配置漂移和重复认领被拒。没有安装实际项目依赖。
+- **P2**。标准模式保留旧输入清单和校准口径。严格模式覆盖项目根和数据根的同尺寸替换、遍历越界、扫描期间变更、
+  Git 脏工作区、真实本机试跑到 manifest，以及 Git Bash 下复算远端扫描脚本。见[配置方法](agent-guide.md#严格复现模式)。
+- **P3**。两个独立 stdio MCP 服务和一个 CLI 进程并发提交同一隔离计划，三方拿到相同 run ID，
+  脚本只执行一次。三个 SQLite 连接争用同一模拟 GPU 20 轮，逐轮验证唯一持有者、冲突回滚及释放。
+  以时间回拨的合成记录模拟三天失联，重开控制端后恢复到运行中再到成功，未重复提交。
+- **P4**。移除两处无效的 Slurm 断言，实际检查日志头和排队原因。Windows 使用 xdist 分组调度 Git Bash 夹具。
+  超时用例继续单独串行执行。上次审阅时沙箱内存在链接权限与解释器限制，本次完整套件在沙箱外的隔离目录执行。
+
+### 离线验收
+
+在仓库根目录用项目虚拟环境运行，`RCF_IT=0`，`PYTHONPATH` 指向本工作树的 `src`。
+以下命令中的 `python` 与 `ruff` 均来自 `.venv/Scripts`。
+
+```powershell
+python -B -m pytest -p no:cacheprovider -m "not integration" -n 2 --dist loadgroup --ignore=tests/integration --ignore=tests/e2e/test_pilot_workflow.py --ignore=tests/unit/test_runner.py --tb=short -ra
+python -B -m pytest tests/e2e/test_pilot_workflow.py tests/unit/test_runner.py -m "not integration" -p no:cacheprovider --tb=short -ra
+ruff check --no-cache --no-respect-gitignore src tests tools examples
+git diff --check
+python -B -X utf8 tools/publication_check.py --source . --include-code --json
+python -B -X utf8 tools/release_check.py --source .
+```
+
+- 最终主套件 **1203 passed / 20 skipped**（201.44 秒），独立计时套件 **22 passed**（48.76 秒）。合计 **1225 通过、20 跳过、0 失败**。
+- 前两轮主套件随新增用例分别为 1193 和 1198 通过，均有 20 项平台跳过。计时套件两轮各 22 通过。
+- Ruff、Git 空白检查、公开材料扫描通过。离线构建和临时环境安装通过，核对 wheel、sdist 的运行时代码，
+  导入 74 个模块、列出 33 个 MCP 工具，空 home 的 CLI 返回空节点列表。没有发布。
+- **限制**。没有进行三天墙钟实跑、真实 GPU/调度器验证、原生 Linux/macOS 全套或远端 CI。
+  老任务缺少本机实例标识时不能自动取消。严格复查只覆盖声明文件，提交后变更仍需只读版本保护。
+  后续设备和持续并发验收见[路线图](roadmap.md)。
+
 ## 2026-12-13 POSIX 磁盘探测与客户端节点列表
 
 - Windows / Python 3.11.14，在 `abb9689` 上先运行补丁中的解析与探测用例，两个新增用例均失败。

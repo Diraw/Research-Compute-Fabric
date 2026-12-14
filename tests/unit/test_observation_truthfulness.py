@@ -448,3 +448,32 @@ def test_known_failure_pattern_wins_over_the_fallback(service, monkeypatch):
 
     assert diagnosis["message"].startswith("No module named")
     assert "unmatched" not in diagnosis["data"]
+
+
+def test_steady_observations_survive_restart_and_rotate_reconcile(service, monkeypatch):
+    for run_id in ("run_first", "run_second"):
+        save_run(service, run_id=run_id, with_handle=True)
+    class Steady:
+        def status(self, handle):
+            return JobStatus(state=RunState.RUNNING, observed_at=now_utc())
+    monkeypatch.setattr(manager_module, "build_executor", lambda *args: Steady())
+    for run_id in ("run_first", "run_second"):
+        assert service.runs.reconcile(limit=1)[0]["run_id"] == run_id
+        assert not service.get_run(run_id, refresh=False)["stale"]
+        assert not service.runs.events(run_id)
+    assert service.runs.reconcile(limit=1) == []
+
+
+@pytest.mark.parametrize("invalid", ["", "broken", "0_0", "9" * 50])
+def test_bad_exit_preserves_lease_until_recovered(service, tmp_path, invalid):
+    run = save_run(service, with_handle=True)
+    run.handle.workdir = str(tmp_path)
+    service.store.update_run(run)
+    service.store.acquire_leases(run_id=run.run_id, node_id="test", keys=["GPU-1"])
+    marker = tmp_path / "exit_code"
+    marker.write_text(invalid)
+    assert service.get_run(run.run_id)["state"] == "unknown"
+    assert service.store.active_leases("test") == {"GPU-1": run.run_id}
+    marker.write_text("0")
+    assert service.get_run(run.run_id)["state"] == "succeeded"
+    assert not service.store.active_leases("test")

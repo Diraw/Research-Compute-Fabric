@@ -332,3 +332,124 @@ def test_unknown_empty_run_directory_stays_unknown(service, monkeypatch):
     with pytest.raises(Conflict):
         service.runs.cancel(plan.run_id, confirmed=True)
     assert service.store.active_leases("test") == {"GPU-0": plan.run_id}
+
+
+@pytest.mark.parametrize("backend", ["ssh", "slurm"])
+@pytest.mark.parametrize("raw", ["garbage", "0_0", "999999999999"])
+def test_invalid_remote_exit_is_not_a_terminal_result(backend, raw):
+    from rcf.core.models import NodeSpec
+    from rcf.core.runner import ok
+
+    node = NodeSpec(id="test", kind=backend, ssh_alias="never-connect",
+                    slurm={} if backend == "slurm" else None)
+    stdout = raw if backend == "slurm" else "state=EXITED\nexit_code=" + raw
+    transport = SshTransport("never-connect", ScriptedRunner([ok(stdout)]))
+    executor = (SlurmExecutor if backend == "slurm" else SshExecutor)(node, transport)
+    result = executor.status(JobHandle(node_id="test", kind=backend, workdir="/fixture"))
+    assert result.state is RunState.UNKNOWN and result.exit_code is None
+
+
+def test_concurrent_clients_repeated_exclusive_claims_and_release(service):
+    clients = [RcfService(home=service.config.home, actor=actor) for actor in ("cli", "mcp", "mcp")]
+    stores = [client.store for client in clients]
+    gate = Barrier(len(stores))
+
+    def claim(iteration, index):
+        record = RunRecord(run_id=f"run_{iteration}_{index}", node_id="test", executor="local",
+                           state="running", created_at=now_utc())
+        gate.wait(timeout=10)
+        try:
+            return stores[index].claim_submission(record, keys=[f"private-{index}", "GPU-1"])[0]
+        except Conflict:
+            return None
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(stores)) as pool:
+            for iteration in range(20):
+                results = list(pool.map(claim, [iteration] * len(stores), range(len(stores))))
+                winner, = [r for r in results if r is not None]
+                for store in stores:
+                    leases = store.active_leases("test")
+                    assert len(leases) == 2 and set(leases.values()) == {winner.run_id}
+                    assert [r.run_id for r in store.active_runs()] == [winner.run_id]
+                winner.state = RunState.SUCCEEDED
+                winner.finished_at = now_utc()
+                winner.exit_code = 0
+                assert service.store.update_run(winner)
+                assert all(not s.active_leases("test") for s in stores)
+        assert len(service.store.list_runs(limit=100)) == 20
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_long_outage_and_controller_restart_recover_without_resubmit(tmp_path, monkeypatch):
+    home = make_home(tmp_path, nodes='[nodes.test]\nkind = "local"\n')
+    client = RcfService(home=home)
+    plan = save_plan(client, gpu=True, old=True)
+    age = now_utc() - timedelta(days=3)
+    initial = RunRecord(run_id=plan.run_id, node_id="test", executor="local", state="running",
+                        plan_id=plan.plan_id, created_at=age, submitted_at=age, state_observed_at=age,
+                        handle=JobHandle(kind="local", node_id="test", workdir=plan.run_dir))
+    client.store.claim_submission(initial, keys=plan.gpu_leases)
+    client.close()
+    executor = LiveExecutor()
+    monkeypatch.setattr("rcf.runs.manager.build_executor", lambda *args: executor)
+
+    def unavailable(handle):
+        raise HostUnreachable("lost connection")
+
+    for phase in ("offline", "alive", "done"):
+        client = RcfService(home=home)
+        try:
+            assert client.runs.submit(plan.plan_id, confirmed=True).run_id == initial.run_id
+            if phase == "offline":
+                executor.status = unavailable
+                assert client.get_run(initial.run_id)["stale"]
+            elif phase == "alive":
+                executor.status = lambda h: JobStatus(state="running", observed_at=now_utc())
+                client.runs.reconcile(limit=1)
+                recovered = client.get_run(initial.run_id, refresh=False)
+                assert not recovered["stale"] and not recovered["error"]
+            else:
+                assert not client.get_run(initial.run_id, refresh=False)["stale"]
+                executor.status = lambda h: JobStatus(state="succeeded", exit_code=0, observed_at=now_utc())
+                assert client.get_run(initial.run_id)["state"] == "succeeded"
+            assert bool(client.store.active_leases("test")) == (phase != "done")
+            assert executor.submissions == 0
+        finally:
+            client.close()
+
+
+@pytest.mark.parametrize("reply", ["state=LOST\npid=42", "state=RUNNING\npid_marker=mismatch"])
+def test_ssh_disappearance_or_pid_reuse_without_exit_is_unknown(reply):
+    from rcf.core.models import NodeSpec
+    from rcf.core.runner import ok
+
+    node = NodeSpec(id="test", kind="ssh", ssh_alias="never-connect")
+    transport = SshTransport("never-connect", ScriptedRunner([ok(reply)]))
+    handle = JobHandle(node_id="test", kind="ssh", workdir="/fixture")
+    assert SshExecutor(node, transport).status(handle).state is RunState.UNKNOWN
+
+
+def test_ssh_confirmed_signal_and_disappearance_cancel():
+    from rcf.core.models import NodeSpec
+    from rcf.core.runner import ok
+
+    node = NodeSpec(id="test", kind="ssh", ssh_alias="never-connect")
+    replies = ScriptedRunner([ok("cancelled=term\nstate=CANCELLED"), ok("state=LOST\npid=42")])
+    executor = SshExecutor(node, SshTransport("never-connect", replies))
+    handle = JobHandle(node_id="test", kind="ssh", workdir="/fixture")
+    assert executor.cancel(handle).state is RunState.CANCELLED
+
+
+@pytest.mark.parametrize("raw", ["", "0:invalid", "0.0:0", "0:0 extra", "999:0"])
+def test_slurm_completed_requires_valid_accounting_exit(raw):
+    from rcf.core.models import NodeSpec
+    from rcf.core.runner import ok
+
+    node = NodeSpec(id="test", kind="slurm", slurm={}, ssh_alias="never-connect")
+    replies = ScriptedRunner([ok(), ok(f"12|COMPLETED|{raw}|00:01:00|start|end\n")])
+    executor = SlurmExecutor(node, SshTransport("never-connect", replies))
+    handle = JobHandle(node_id="test", kind="slurm", job_id="12", workdir="/fixture")
+    assert executor.status(handle).state is RunState.UNKNOWN

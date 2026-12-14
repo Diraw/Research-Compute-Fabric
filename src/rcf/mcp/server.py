@@ -414,7 +414,7 @@ class ToolRuntime:
     def service(self) -> RcfService:
         if self._service is None:
             self._service = RcfService(
-                Config.load(self.home), runner=SubprocessRunner(), actor=self.actor
+                Config.load(self.home), runner=SubprocessRunner(), actor=self.actor, detached_applies=True
             )
         return self._service
 

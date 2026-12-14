@@ -102,7 +102,7 @@ class WindowsTree:
                 startup.cb = ctypes.sizeof(startup)
                 startup.flags = 0x100  # STARTF_USESTDHANDLES
                 startup.stdin, startup.stdout, startup.stderr = handles[0], handles[1], handles[1]
-                command = subprocess.list2cmdline(argv)
+                command = argv[0] if shell and len(argv) == 1 else subprocess.list2cmdline(argv)
                 if shell:
                     command = subprocess.list2cmdline([env.get("COMSPEC", "cmd.exe")]) + ' /c "' + command + '"'
                 block = ctypes.create_unicode_buffer("\0".join(
@@ -166,10 +166,19 @@ class WindowsTree:
             self.job = None
 
 
+def exited(proc):
+    # On POSIX keep the leader waitable (pin its PID/PGID) while checking
+    # descendants and sending signals. Never look up a PID from a run file.
+    if os.name != "nt" and hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
+        result = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        return result is not None and result.si_pid == proc.pid
+    return proc.poll() is not None
+
+
 def tree_active(proc):
     if os.name == "nt":
         return proc.active()
-    if proc.poll() is None:
+    if not exited(proc):
         return True
     # A dead launcher does not mean its descendants are done. Ignore zombies:
     # container PID 1 may not reap orphaned descendants, but they cannot execute.
@@ -195,24 +204,21 @@ def stop_tree(proc):
             os.killpg(proc.pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             pass
-        # Reap the leader while waiting: macOS returns EPERM when signalling a
-        # process group whose leader is an unreaped zombie. Polling keeps the
-        # pgid usable for surviving descendants.
         until = time.monotonic() + 0.5
         while time.monotonic() < until:
-            proc.poll()
+            if not tree_active(proc):
+                break
             time.sleep(0.025)
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            # If the group is already gone, reaping is still required; never
-            # let a cleanup race replace the real exit code with a traceback.
+        else:
             try:
-                proc.kill()
+                os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        until = time.monotonic() + 3
+        while tree_active(proc):
+            if time.monotonic() >= until:
+                raise RuntimeError("process group termination is unconfirmed")
+            time.sleep(0.025)
     proc.wait()
 
 
@@ -221,7 +227,13 @@ def main():
     with open(sys.argv[1], encoding="utf-8") as handle:
         spec = json.load(handle)
     timeout = spec["timeout_seconds"]
-    if type(timeout) is not int or not 1 <= timeout <= 300:
+    local = len(sys.argv) == 3 and spec.get("supervisor_token") == sys.argv[2]
+    if local:
+        token = sys.argv[2]
+        cancel_path = os.path.join(run_dir, "cancel." + token)
+        write(run_dir, "started_at", spec["started_at"])
+        write(run_dir, "pid", str(os.getpid()))
+    if not (local and timeout is None) and (type(timeout) is not int or not 1 <= timeout <= 300):
         raise ValueError("pilot timeout must be an integer in 1..300")
     start = time.monotonic()
     interrupted = [0]
@@ -230,7 +242,7 @@ def main():
     signal.signal(signal.SIGTERM, receive)
     signal.signal(signal.SIGINT, receive)
     proc = None
-    timed_out = False
+    timed_out = cancelled = False
     code = 126
     try:
         env = dict(os.environ)
@@ -239,7 +251,8 @@ def main():
         # calibration pilot; never relabel it as one.
         if spec.get("calibration_pilot", True):
             env["RCF_PROGRESS_PILOT"] = "1"
-        env.setdefault("RCF_PROGRESS_FILE", os.path.join(run_dir, "progress.jsonl"))
+        if timeout is not None:
+            env.setdefault("RCF_PROGRESS_FILE", os.path.join(run_dir, "progress.jsonl"))
         argv = list(spec["argv"])
         # On Windows PATH may resolve a WSL launcher, not inherited Git Bash.
         bash = (spec.get("bash") or os.environ.get("RCF_TEST_BASH")
@@ -269,28 +282,33 @@ def main():
             if os.name == "nt":
                 proc = WindowsTree(argv, spec["workdir"], env, log, shell)
             else:
-                proc = subprocess.Popen(argv, cwd=spec["workdir"], env=env,
+                command = argv[0] if shell and len(argv) == 1 else argv
+                proc = subprocess.Popen(command, cwd=spec["workdir"], env=env,
                                         stdin=subprocess.DEVNULL, stdout=log,
                                         stderr=subprocess.STDOUT, shell=shell, start_new_session=True)
             while True:
                 # A process already observed finished is natural completion,
                 # not a timeout inferred from a late poll.
-                result = proc.poll()
-                if result is not None and not tree_active(proc):
-                    code = result
+                if exited(proc) and not tree_active(proc):
+                    code = proc.wait()
                     break
-                if interrupted[0] or time.monotonic() - start >= timeout:
-                    timed_out = not bool(interrupted[0])
+                cancelled = local and os.path.isfile(cancel_path)
+                if cancelled or interrupted[0] or (timeout is not None and time.monotonic() - start >= timeout):
+                    timed_out = not cancelled and not interrupted[0]
                     stop_tree(proc)
-                    code = 124 if timed_out else 128 + interrupted[0]
+                    code = 143 if cancelled else (124 if timed_out else 128 + interrupted[0])
                     break
-                time.sleep(min(0.05, max(0.001, timeout - (time.monotonic() - start))))
+                time.sleep(0.05 if timeout is None else min(0.05, max(0.001, timeout - (time.monotonic() - start))))
     except FileNotFoundError:
         code = 127
         with open(os.path.join(run_dir, "run.log"), "a", encoding="utf-8") as log:
             log.write(traceback.format_exc())
     except Exception:
         if proc is not None:
+            # A failed stop is not proof of exit. Never publish a terminal
+            # marker until the owned tree can be confirmed gone.
+            if cancelled or timed_out or interrupted[0]:
+                raise
             stop_tree(proc)
         with open(os.path.join(run_dir, "run.log"), "a", encoding="utf-8") as log:
             log.write(traceback.format_exc())
@@ -298,7 +316,10 @@ def main():
         proc.close()
     report = {"timeout_seconds": timeout, "timed_out": timed_out,
               "elapsed_seconds": time.monotonic() - start, "exit_code": code}
-    write(run_dir, "pilot.json", json.dumps(report, sort_keys=True) + "\n")
+    if timeout is not None:
+        write(run_dir, "pilot.json", json.dumps(report, sort_keys=True) + "\n")
+    if cancelled:
+        write(run_dir, "cancelled", token)
     write(run_dir, "exit_code", str(code))
     write(run_dir, "finished_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     return code

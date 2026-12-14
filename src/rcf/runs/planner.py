@@ -284,6 +284,19 @@ class RunPlanner:
             env_id=env_id,
         )
         plan.inputs = inputs_manifest
+        if project.reproducibility == "strict":
+            clean = any(c.name == "git_commit" and c.data.get("clean") for c in checks)
+            ready = (clean and plan.git_commit and plan.git_commit != "unknown"
+                     and (not project.commit or plan.git_commit.startswith(project.commit))
+                     and plan.env_id and plan.env_fingerprint and env_view
+                     and env_view.state in (EnvironmentState.COMPATIBLE, EnvironmentState.VERIFIED)
+                     and inputs_manifest and inputs_manifest.mode == "sha256" and inputs_manifest.files)
+            plan.checks.append(Check(
+                name="strict_reproducibility", status=ProbeStatus.OK if ready else ProbeStatus.FAIL,
+                detail="clean Git commit, compatible environment fingerprint and hashed inputs required",
+            ))
+            plan.fingerprint = stable_hash([plan.fingerprint, plan.git_commit, plan.env_fingerprint,
+                                            inputs_manifest.digest if inputs_manifest else None], length=20)
         from ..progress.planning import attach_contract
 
         attach_contract(self.config, self.store, plan)
@@ -349,7 +362,7 @@ class RunPlanner:
                             name="git_commit",
                             status=ProbeStatus.OK,
                             detail=commit[:12],
-                            data={"commit": commit},
+                            data={"commit": commit, "clean": state.get("rcf_dirty") == "no"},
                         )
                     )
                     if state.get("rcf_dirty") == "yes":
@@ -442,7 +455,8 @@ class RunPlanner:
                 )
             )
         elif req.gpus:
-            keys = ", ".join(gpu_key(snapshot.gpus[a.gpu_index]) if a.gpu_index < len(snapshot.gpus) else f"index:{a.gpu_index}" for a in selection)
+            devices = {gpu.index: gpu for gpu in snapshot.gpus}
+            keys = ", ".join(gpu_key(devices[a.gpu_index]) for a in selection)
             checks.append(
                 Check(
                     name="gpu_availability",
@@ -532,12 +546,15 @@ class RunPlanner:
             )
 
         try:
-            code_entries = self.ops.resolve_inputs(node, path, code_patterns) if code_patterns else {}
-            data_entries = (
-                self.ops.resolve_inputs(node, data_root, data_patterns)
-                if data_patterns and data_root
-                else {}
-            )
+            if project.reproducibility == "strict":
+                code_entries = self.ops.hash_inputs(node, path, code_patterns)
+                data_entries = self.ops.hash_inputs(node, data_root, data_patterns) if data_root else {}
+                manifest = InputManifest.from_hashes(code_entries, data_entries)
+            else:
+                code_entries = self.ops.resolve_inputs(node, path, code_patterns) if code_patterns else {}
+                data_entries = (self.ops.resolve_inputs(node, data_root, data_patterns)
+                                if data_patterns and data_root else {})
+                manifest = InputManifest.build(code_entries, data_entries)
         except Exception as exc:  # a probe failure must not look like "no data"
             return (
                 Check(
@@ -548,7 +565,6 @@ class RunPlanner:
                 None,
             )
 
-        manifest = InputManifest.build(code_entries, data_entries)
         missing = [
             f"{prefix}{pattern}"
             for prefix, entries in (("", code_entries), (DATA_PREFIX, data_entries))
@@ -582,7 +598,7 @@ class RunPlanner:
                 status=ProbeStatus.OK,
                 detail=(
                     f"{len(manifest.files)} files, {manifest.total_bytes} bytes, "
-                    f"sha256 {manifest.digest[:12]}{data_note}"
+                    f"{manifest.mode} digest {manifest.digest[:12]}{data_note}"
                 ),
                 data={
                     "digest": manifest.digest,
@@ -723,14 +739,17 @@ class RunPlanner:
                             "sharing GPU(s) that already have activity: "
                             + "; ".join(f"gpu{a.gpu_index} {a.status.value}" for a in shared)
                         )
-                    gpu_leases = [
-                        gpu_key(snapshot.gpus[a.gpu_index]) if a.gpu_index < len(snapshot.gpus) else f"index:{a.gpu_index}"
-                        for a in selection
-                    ]
+                    devices = {gpu.index: gpu for gpu in snapshot.gpus}
+                    gpu_leases = [gpu_key(devices[a.gpu_index]) for a in selection]
                     command.env["CUDA_VISIBLE_DEVICES"] = ",".join(
-                        str(a.gpu_index) for a in selection
+                        key if re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", key)
+                        else str(a.gpu_index) for a, key in zip(selection, gpu_leases, strict=True)
                     )
                     command.env["RCF_GPU_KEYS"] = ",".join(gpu_leases)
+                    command.preview = command_preview(command)
+                elif not any(c.name == "gpu_availability" and c.status is ProbeStatus.FAIL for c in checks):
+                    checks.append(Check(name="gpu_availability", status=ProbeStatus.FAIL,
+                                        detail="; ".join(blockers)[:600]))
 
         if command.shell:
             warnings.append(

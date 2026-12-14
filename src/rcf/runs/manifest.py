@@ -74,6 +74,7 @@ def build_manifest(
         "inputs": None
         if inputs is None
         else {
+            "mode": inputs.get("mode", "listing"),
             "digest": inputs.get("digest"),
             "total_bytes": inputs.get("total_bytes"),
             "files": inputs.get("files") or [],

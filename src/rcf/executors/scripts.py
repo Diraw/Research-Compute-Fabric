@@ -214,7 +214,8 @@ def git_state_command(project_path: str) -> str:
         'if [ -d .git ]; then echo rcf_repo=git; '
         "echo rcf_commit=$(git rev-parse HEAD 2>/dev/null); "
         "echo rcf_branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
-        "if [ -n \"$(git status --porcelain 2>/dev/null)\" ]; then echo rcf_dirty=yes; "
+        "if ! dirty=$(git status --porcelain 2>/dev/null); then exit 1; "
+        'elif [ -n "$dirty" ]; then echo rcf_dirty=yes; '
         "else echo rcf_dirty=no; fi; else echo rcf_repo=no_git; fi"
     )
 

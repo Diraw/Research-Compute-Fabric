@@ -152,7 +152,17 @@ class Sandbox:
         return self.host / "rcf" / "runs"
 
 
-@pytest.fixture
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    # Keep Git Bash launches on one Windows worker. Discovery still reports
+    # missing shell capabilities explicitly, and no failing test is retried.
+    if sys.platform == "win32" and config.pluginmanager.hasplugin("xdist"):
+        for item in items:
+            if "bash_binary" in item.fixturenames:
+                item.add_marker(pytest.mark.xdist_group("windows_git_bash"))
+
+
+@pytest.fixture(scope="session")
 def bash_binary() -> str:
     candidate = find_test_bash()
     if not candidate:

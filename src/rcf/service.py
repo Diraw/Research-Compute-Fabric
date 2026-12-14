@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import platform
 import re
+import secrets
 import shutil
 import sys
 import threading
@@ -18,8 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from .core.config import Config, default_home
-from .core.errors import Conflict, NotFound, RcfError, SpecError, UnsupportedOperation
-from .core.ids import new_id, now_utc
+from .core.errors import Conflict, ExecutorError, NotFound, RcfError, SpecError, UnsupportedOperation
+from .core.ids import new_id, now_utc, stable_hash
 from .core.models import (
     EnvironmentPlan,
     EnvironmentSpec,
@@ -33,7 +34,7 @@ from .core.models import (
     RunRequest,
     RunState,
 )
-from .core.runner import Runner, SubprocessRunner
+from .core.runner import Runner, SubprocessRunner, spawn_detached
 from .environments.manager import EnvironmentManager
 from .projects.service import ProjectService
 from .resources.cache_maintenance import CacheManager
@@ -185,10 +186,12 @@ class RcfService:
         home: Path | str | None = None,
         runner: Runner | None = None,
         actor: str = "api",
+        detached_applies: bool = False,
     ) -> None:
         self.config = config or Config.load(home)
         self.runner: Runner = runner or SubprocessRunner()
         self.actor = actor
+        self.detached_applies = detached_applies
         self._store: Store | None = None
         self._inspector: ResourceInspector | None = None
         self._environments: EnvironmentManager | None = None
@@ -653,12 +656,25 @@ class RcfService:
         self.environments.preflight_apply(plan, env, node, confirmed=confirmed)
         self.store.reap_stale_environment_applies()
         apply_id = new_id("envapply")
+        nonce = secrets.token_hex(32) if self.detached_applies else None
         record = self.store.create_environment_apply(
             apply_id=apply_id,
             env_id=env.id,
             node_id=node.id,
             plan=plan.model_dump(mode="json"),
+            ticket=stable_hash(nonce, length=64) if nonce else None,
         )
+        if nonce:
+            digest = self._apply_digest(env, node, plan)
+            try:
+                spawn_detached([sys.executable, "-P", "-m", "rcf.environments.worker",
+                                str(self.config.home), apply_id, self.actor, nonce, digest])
+            except OSError as exc:
+                error = ExecutorError(f"cannot launch environment worker: {exc}")
+                self.store.finish_environment_apply(apply_id, state="failed", error=error_payload(error))
+                raise error from exc
+            return record
+        # Embedded callers can retain their injected runner and live config.
         thread = threading.Thread(
             target=self._run_environment_apply,
             args=(apply_id, env, node, plan),
@@ -668,7 +684,28 @@ class RcfService:
         thread.start()
         return record
 
+    def _apply_digest(self, env: EnvironmentSpec, node: NodeSpec, plan: EnvironmentPlan) -> str:
+        return stable_hash([item.model_dump(mode="json") for item in
+                            (self.config.settings, env, node, plan)], length=64)
+
+    def execute_environment_ticket(self, apply_id: str, nonce: str, digest: str) -> bool:
+        if not self.store.claim_environment_dispatch(apply_id, stable_hash(nonce, length=64)):
+            return False
+        try:
+            record = self.get_environment_apply(apply_id)
+            env = self.config.environment(record["env_id"])
+            node = self.config.node(record["node_id"])
+            plan = EnvironmentPlan.model_validate(record["plan"])
+            if record["state"] != "running" or self._apply_digest(env, node, plan) != digest:
+                raise Conflict("environment configuration or approved plan changed before launch")
+            self._run_environment_apply(apply_id, env, node, plan)
+            return True
+        except Exception as exc:
+            self.store.finish_environment_apply(apply_id, state="failed", error=error_payload(exc))
+            return False
+
     def get_environment_apply(self, apply_id: str) -> dict[str, Any]:
+        self.store.reap_stale_environment_applies()
         record = self.store.get_environment_apply(apply_id)
         if record is None:
             raise NotFound(f"environment apply {apply_id!r} not found")
@@ -677,6 +714,7 @@ class RcfService:
     def list_environment_applies(
         self, *, env_id: str | None = None, node_id: str | None = None, limit: int = 10
     ) -> list[dict[str, Any]]:
+        self.store.reap_stale_environment_applies()
         return self.store.list_environment_applies(env_id=env_id, node_id=node_id, limit=limit)
 
     def _execute_environment_apply(
@@ -746,6 +784,9 @@ class RcfService:
                 confirmed=True,
                 on_step=lambda result: store.record_environment_apply_step(apply_id, result),
             )
+            if (len(payload["results"]) != len(plan.steps)
+                    or any(item.get("returncode") != 0 for item in payload["results"])):
+                raise ExecutorError("environment step failed or missing, inspect the recorded step results")
             store.finish_environment_apply(
                 apply_id, state="succeeded", results=payload["results"]
             )
@@ -785,6 +826,7 @@ class RcfService:
                 "commit": project.commit,
                 "env_id": project.env_id,
                 "entrypoint": project.entrypoint,
+                "reproducibility": project.reproducibility,
                 "paths": project.paths,
                 "required_labels": project.required_labels,
                 "description": project.description,

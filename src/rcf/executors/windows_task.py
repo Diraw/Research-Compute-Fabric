@@ -331,11 +331,9 @@ if ($null -ne $task) {
             detail_bits.append(f"{data['log_bytes']} B log")
 
         if state_raw == "EXITED":
-            try:
-                code = int(data.get("exit_code") or "")
-            except ValueError:
-                return JobStatus(state=RunState.UNKNOWN, detail="invalid exit_code file",
-                                 observed_at=now_utc())
+            code = self._exit_code(data.get("exit_code"))
+            if code is None:
+                return self._status_from_exit(None, detail="invalid exit_code file")
             state = RunState.SUCCEEDED if code == 0 else RunState.FAILED
             self._delete_task(handle)
             return JobStatus(
@@ -358,15 +356,8 @@ if ($null -ne $task) {
                 observed_at=now_utc(),
             )
         if state_raw in {"LOST", "MISSING"}:
-            task = self._query_task(handle)
-            nonrunning = task is None or task["state"] in _TASK_READY
-            if state_raw == "LOST" and data.get("pid") and nonrunning:
-                self._delete_task(handle)
-                return JobStatus(
-                    state=RunState.LOST,
-                    detail="WSL pid is gone and scheduled task is absent/nonrunning",
-                    observed_at=now_utc(),
-                )
+            # A disappeared PID and idle scheduler alone cannot confirm
+            # the outcome. Keep the task for diagnosis until a receipt exists.
             return JobStatus(
                 state=RunState.UNKNOWN,
                 detail="WSL process/run directory evidence and scheduler state are inconclusive",

@@ -6,6 +6,19 @@ behavior, and every entry states the verification boundary.
 
 ## [Unreleased]
 
+### Reliability and reproducibility
+
+- Bind local cancellation to the owning supervisor. Legacy jobs without an
+  instance token require manual verification. Invalid exit markers stay unknown.
+- Bind GPU memory, leases and CUDA selection to the same device. Reject
+  ambiguous indices and UUIDs. Use full NVIDIA UUIDs when available.
+- Persist steady-state observations and initial scheduler reasons. Run CLI
+  and MCP background environment applies in one-shot detached workers.
+- Add opt-in `reproducibility = "strict"` for clean Git, environment fingerprints
+  and per-file input SHA-256. Standard mode retains the listing digest.
+- Exercise multi-client lease contention and outage recovery. Group Windows
+  Bash fixtures on one xdist worker and assert Slurm log and queue evidence.
+
 ### Changed
 
 - Scope `rcf report` to a standalone HTML file for saved RCF-managed local,

@@ -148,6 +148,8 @@ class Executor(Protocol):
   rcf-task.sh   Windows task 的 bash 启动器
   rcf-task.cmd  Windows task 的 cmd 启动器（Task Scheduler 直接运行它）
   rcf-task.log  Windows task 启动器日志（UTF-16LE 时由读取层解码）
+  supervisor.py 本机作业与试跑共用的独立监督进程
+  cancel.<token> / cancelled  本机实例取消请求和受管进程树退出确认
   pid           脚本 pid
   started_at / finished_at   UTC ISO-8601
   exit_code     原子写入（写 .tmp 再 mv）
@@ -172,12 +174,12 @@ Slurm 的 `#SBATCH --output` 指向 `slurm-%j.out`（调度器自己的消息）
 planned ──submit──> submitting ──sbatch/nohup──> pending ──> running
                        │                            │           │
                        └── error ──> failed        └───────────┴──> succeeded / failed
-                                                                    lost（进程消失且无退出码）
+                                                                    unknown（退出证据不足，继续追踪）
                                                                     cancelled（scancel / 信号）
 ```
 
-`lost` 是显式状态：进程没了、退出码也没写出来（机器重启、OOM killer、手动 kill -9）。
-它比谎报 `failed` 更诚实，Agent 可以据此决定是否重跑。
+`lost` 保留为兼容旧数据的终态。新观测中仅凭 PID 消失不能释放租约。
+控制端应先核查执行器与回执，避免在任务仍可能存活时重投。
 
 ## 5. 关键流程
 
@@ -215,7 +217,7 @@ submit 会拒绝并返回 `permission_denied`（附全部阻塞项），而不�
 
 ### 5.3 observe
 
-`status` 每次都是「重新问执行器」，而不是相信数据库里的旧值；只有变化时才写库和补事件。
+`status` 默认向执行器刷新非终态任务。成功观测会持久化时间，首次确认和状态变化会新增事件。
 网络失败不会把任务标成失败，而是写一条 `observe_failed` 事件并保留最后已知状态。
 
 ### 5.4 运行进度、ETA 与耗时预算
@@ -291,8 +293,13 @@ explicit root → bounded scan（元数据） → 归属/引用/保护判断
 SQLite 条件更新拒绝覆盖已经持久化的终态；终态写入与租约释放在同一事务内完成。
 观察失败只更新错误元数据，不整条回写旧状态，避免较早的查询让已取消任务“复活”。
 
-提交前复查只是现有证据范围内的漂移检测：dirty=true 后继续修改、同路径同大小输入替换、
-复查后的竞态以及计算节点环境差异仍未隔离，不等于不可变实验快照。
+状态相同时，成功轮询用条件更新刷新观测时间，不重复写状态事件。已有终态优先。
+默认模式无法识别脏工作区再次修改或同尺寸输入替换。严格模式把干净的 commit、环境指纹和
+逐文件 SHA-256 关联到计划、校准依据及运行记录。复查后修改和计算节点差异仍可能影响结果。
+
+CLI 后台与 MCP 环境安装将计划和一次性认领凭据写入 SQLite，再由独立工作进程重新加载配置，
+比对计划、节点、环境与设置摘要，并在写入前再次检查路径。嵌入式 API 默认沿用进程内线程，
+可在创建服务时指定 `detached_applies=True` 使用独立工作进程。
 
 ### 5.6 发布验收
 

@@ -367,3 +367,27 @@ def test_zero_wait_is_cache_only_without_process_or_progress_probes(
             assert waited["revision"] is None
             assert waited["progress"]["eta_seconds"] is None
             assert "no cached progress" in waited["progress"]["reason"]
+
+
+def test_strict_plan_to_manifest_and_dirty_rejection(tmp_path):
+    import hashlib
+
+    with local_service(tmp_path) as svc:
+        project = svc.config.project("demo")
+        project.reproducibility = "strict"
+        project.inputs = ["worker.py", "reporter.py"]
+        plan = svc.plan_run(request(steps=4, pilot_seconds=5))
+        assert_executable(plan)
+        assert checks(plan)["strict_reproducibility"]["status"] == "ok"
+        worker = tmp_path / "project" / "worker.py"
+        expected = hashlib.sha256(worker.read_bytes()).hexdigest()
+        run_id = submit(svc, plan)
+        eventually(lambda: svc.get_run(run_id), lambda payload: payload["state"] == "succeeded")
+        manifest = svc.run_manifest(run_id)
+        assert manifest["inputs"]["mode"] == "sha256"
+        files = {item["path"]: item["sha256"] for item in manifest["inputs"]["files"]}
+        assert files["worker.py"] == expected
+        assert manifest["environment"]["fingerprint"] == plan["env_fingerprint"]
+        worker.write_text("# changed", encoding="utf-8")
+        dirty = svc.plan_run(request(steps=4, pilot_seconds=5))
+        assert checks(dirty)["strict_reproducibility"]["status"] == "fail"

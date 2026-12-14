@@ -305,9 +305,16 @@ class ResourceInspector:
         if node.kind is NodeKind.SLURM:
             return assessments[:count], []
 
+        devices = {gpu.index: gpu for gpu in snapshot.gpus}
+        if (len(devices) != len(snapshot.gpus)
+                or len({gpu_key(gpu) for gpu in devices.values()}) != len(devices)
+                or any(index < 0 for index in devices)
+                or len(assessments) != len(devices)
+                or {a.gpu_index for a in assessments} != devices.keys()):
+            return [], ["ambiguous or inconsistent GPU indices or UUIDs"]
+
         def free_mb(assessment: GpuSchedulability) -> int:
-            gpu = snapshot.gpus[assessment.gpu_index] if assessment.gpu_index < len(snapshot.gpus) else None
-            return _free_mb(gpu)
+            return _free_mb(devices[assessment.gpu_index])
 
         usable: list[GpuSchedulability] = []
         for assessment in assessments:

@@ -103,7 +103,7 @@ def _state(ctx: typer.Context) -> CliState:
 
 
 def _service(state: CliState, *, actor: str = "cli") -> RcfService:
-    return RcfService(Config.load(state.home or default_home()), actor=actor)
+    return RcfService(Config.load(state.home or default_home()), actor=actor, detached_applies=True)
 
 
 @contextmanager

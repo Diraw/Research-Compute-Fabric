@@ -160,13 +160,13 @@ POSIX 远端磁盘探测报告 `$HOME` 与 `/tmp` 所在文件系统中最小的
 **不要**跳过 3、4 直接提交；`submit` 只接受 `plan_id`，不接受临时拼的命令行。
 这是刻意的：所有执行都必须先有一次可审阅的计划。
 
-三条与提交有关的硬规则：
+提交与观测时需核对以下证据。
 
 - **plan 会过期**：默认 30 分钟（`[runs].plan_ttl_minutes`）。过期提交返回 `plan_expired`，
   正确反应是**重新 plan**，不要试图复用旧 plan——它描述的是 30 分钟前的机器。
 - **输入必须声明**：项目声明了 `inputs` 时，`compute_plan_run` 会逐个 pattern 在节点上展开。
   任一个匹配不到文件就是 `blocked`（`project_inputs`），此时不要提交，先确认数据是否同步。
-  计划里 `inputs` 字段给出文件数、总字节和 digest，等同「这次运行读的是哪批数据」。
+  默认 `inputs.mode=listing` 的摘要只覆盖相对根类别、路径和字节数。同尺寸内容变化需要启用下文的严格模式。
 - **状态有新鲜度**：`compute_get_run`/`compute_list_runs`（以及 `rcf run status/list --json`）
   返回 `observed_age_seconds`、`stale` 和 `state_observed_at`。`state` 只代表最后一次**成功**探测
   看到的状态；探测失败时 RCF 保留旧状态并记录 `error`。`stale: true` 表示该状态已超过
@@ -176,6 +176,11 @@ POSIX 远端磁盘探测报告 `$HOME` 与 `/tmp` 所在文件系统中最小的
   即使持有 compute 上下文，也不再按整卡独占处理。桌面占用 ≤10% 显存时 `available`；
   超过 10% 时 `unknown`，需要 `gpu_memory_gb` 证明放得下；只要存在真实计算进程仍是
   `occupied`，共享要显式 `allow_shared_gpu=true`。
+
+非 Slurm 节点优先把完整 NVIDIA UUID 写入 `CUDA_VISIBLE_DEVICES`。缺少标准 UUID 时使用设备编号。
+收到重复的设备编号或 UUID 时，请重新探测，核实设备列表后再计划。
+本机取消由该次启动的监督进程执行。旧任务缺少实例标识时自动取消会被拒绝，需人工核对。
+退出码损坏或进程消失且没有可靠回执时保留 `unknown` 和租约。先复查日志与执行器证据，避免重复提交。
 
 ### 4.2 存储治理的五条硬规则
 
@@ -221,6 +226,9 @@ Agent 侧对应 `compute_plan_environment` → `compute_apply_environment(confir
 MCP 的 apply 会立即返回 `apply_id`，因为 conda/pip 步骤常超过客户端 60 秒工具超时；
 继续用 `compute_get_environment_apply(apply_id)` 轮询到 `succeeded` 或 `failed`，不要因为调用
 返回就认为安装结束。CLI 的 `rcf env apply` 默认同步等待，`--background` 走同一条作业路径。
+CLI 后台模式和 MCP 都由独立工作进程认领原计划，客户端退出后仍可用同一 RCF home 查询。
+配置漂移、步骤失败会记录错误。心跳超过 5 分钟未更新，下一次查询或启动后台作业时会标记
+`stale_apply`。这只表明控制端失联，重新安装前必须核对目标端进程和前缀状态。
 能不能写不取决于 `allow_environment_mutation`（那是旧字段，不参与判定），而取决于
 `[environments].managed_roots` 是否包含该路径、或该环境是否标了 `managed = true`；
 计划被拒时 `blockers` 会给出具体原因。
@@ -257,6 +265,23 @@ rcf project push <project> --node <node> --from workstation --data --yes
 - 落地后逐文件比对 SHA-256，不一致直接报错；成功部署的逐文件回执进入文件台账。
 
 旧代码的清理由独立的 `storage plan --kind stale-code` 生成具体计划，不在 push 中顺手删除。
+
+#### 严格复现模式
+
+在已有项目的 TOML 表内加入以下两项，并配置该节点的 `paths`、`data_paths` 和环境。
+
+```toml
+reproducibility = "strict"
+inputs = ["configs/*.json", "data:initial/**/*.bin"]
+```
+
+- 需要干净且可确认的 Git commit、与可选固定版本一致的代码、兼容或已验证的环境指纹，以及非空输入清单。
+- 匹配使用区分大小写的相对 POSIX 路径，支持 `**` 递归。扫描会拒绝越界路径、匹配到的链接和非常规文件。
+  SSH 和 Slurm 在目标节点使用 `python3`，每个根的扫描限时 300 秒。扫描不完整时计划或提交被拒绝。
+- 计划保存每个文件的 SHA-256，提交前重新读取。通过 `rcf run manifest RUN_ID` 查看 `inputs.mode=sha256`
+  及逐文件摘要。输入内容变化也会改变预算校准依据。
+- 需要额外读取两遍输入。证据覆盖声明的文件，截至提交前最后一次复查。排队期间依然可能被修改，
+  正式实验应另行保留只读数据版本。默认 `standard` 沿用旧清单口径，旧记录不会自动增加哈希。
 
 ### 4.6 文件台账与清理
 

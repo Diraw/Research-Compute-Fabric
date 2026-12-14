@@ -80,7 +80,7 @@ def test_plan_submit_observe_results(service, ssh_sandbox):
 
     logs = service.get_logs(record["run_id"])
     assert "hello 3" in logs["log"]
-    assert "slurm" in logs["log"].lower() or True  # header is written by the batch script
+    assert "# slurm job" in logs["log"].lower()
 
     manifest = service.collect_results(record["run_id"])
     files = {entry["path"]: entry for entry in manifest["entries"]}
@@ -150,7 +150,7 @@ def test_cancel_pending_slurm_job(service, monkeypatch):
 
     observed = service.get_run(record["run_id"])
     assert observed["state"] == "pending"
-    assert "Priority" in (observed.get("events") or [{}])[-1].get("message", "") or True
+    assert any("Priority" in event["message"] for event in observed["events"])
 
     cancelled = service.cancel_run(record["run_id"], confirm=True)
     assert cancelled["state"] in {"cancelled", "pending"}

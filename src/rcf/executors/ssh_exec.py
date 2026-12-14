@@ -135,6 +135,9 @@ class SshExecutor(BaseExecutor):
         return parsers.parse_key_value_block(result.stdout), result
 
     def status(self, handle: JobHandle) -> JobStatus:
+        return self._observe(handle, signalled=False)
+
+    def _observe(self, handle: JobHandle, *, signalled: bool) -> JobStatus:
         data, probe_result = self._probe(handle)
         _probe_stdout = probe_result.stdout
         _probe_stderr = probe_result.stderr
@@ -150,10 +153,9 @@ class SshExecutor(BaseExecutor):
             detail_bits.append(f"{data['log_bytes']} B log")
 
         if state_raw == "EXITED":
-            try:
-                code = int(data.get("exit_code") or "")
-            except ValueError:
-                code = None
+            code = self._exit_code(data.get("exit_code"))
+            if code is None:
+                return self._status_from_exit(None, detail="invalid exit_code file")
             state = RunState.SUCCEEDED if code == 0 else RunState.FAILED
             return JobStatus(
                 state=state,
@@ -165,7 +167,7 @@ class SshExecutor(BaseExecutor):
         if state_raw == "RUNNING":
             if data.get("pid_marker") == "mismatch":
                 return JobStatus(
-                    state=RunState.LOST,
+                    state=RunState.UNKNOWN,
                     detail=(
                         "pid file points at a different process (pid reuse); "
                         "the job most likely died without writing an exit code"
@@ -179,8 +181,8 @@ class SshExecutor(BaseExecutor):
             )
         if state_raw == "LOST":
             return JobStatus(
-                state=RunState.LOST,
-                detail="process gone and no exit_code file (killed, or node rebooted)",
+                state=RunState.CANCELLED if signalled and probe_result.ok else RunState.UNKNOWN,
+                detail="process gone and no exit_code file",
                 observed_at=now_utc(),
             )
         if state_raw == "MISSING":
@@ -250,20 +252,10 @@ class SshExecutor(BaseExecutor):
                 detail=f"cancellation not confirmed ({outcome or 'no acknowledgement'})",
                 observed_at=now_utc(),
             )
-        observed = self.status(handle)
-        if observed.state not in (RunState.LOST, RunState.SUCCEEDED, RunState.FAILED):
-            return JobStatus(
-                state=RunState.UNKNOWN,
-                detail="process still alive after cancellation request",
-                observed_at=now_utc(),
-            )
-        if observed.state in (RunState.SUCCEEDED, RunState.FAILED):
+        observed = self._observe(handle, signalled=True)
+        if observed.state.terminal:
             return observed
-        return JobStatus(
-            state=RunState.CANCELLED,
-            detail=f"cancelled ({outcome})",
-            observed_at=now_utc(),
-        )
+        return self._status_from_exit(None, detail="process exit unconfirmed after cancellation request")
 
     def workdir_changes(
         self, handle: JobHandle, *, limit: int = 50, root: str | None = None

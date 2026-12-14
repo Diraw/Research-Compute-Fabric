@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import os
-import signal
+import secrets
 import time
 from pathlib import Path
 
@@ -26,90 +26,13 @@ from ..core.models import (
     SubmissionReceipt,
 )
 from ..core.runner import Runner, spawn_detached
-from ..progress.pilot import local_bash, pilot_files, pilot_timeout
+from ..progress.pilot import PILOT_SCRIPT, local_bash, pilot_timeout
 from ..storage.output_probe import local_output_manifest
 from .base import BaseExecutor
 
-SUPERVISOR = r'''"""RCF job supervisor (generated).
-
-Runs one command, in its own session, with all state written to the run
-directory.  Never edited by hand: it is rewritten from src/rcf/executors/local_exec.py.
-"""
-
-from __future__ import annotations
-
-import json
-import os
-import subprocess
-import sys
-import traceback
-
-
-def _write(run_dir: str, name: str, text: str) -> None:
-    tmp = os.path.join(run_dir, name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    os.replace(tmp, os.path.join(run_dir, name))
-
-
-def main() -> int:
-    run_dir = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
-        spec = json.load(handle)
-    _write(run_dir, "pid", str(os.getpid()))
-    _write(run_dir, "started_at", spec["started_at"])
-    workdir = spec["workdir"]
-    log_path = os.path.join(run_dir, "run.log")
-    if not os.path.isdir(workdir):
-        _write(run_dir, "run.log", "RCF: workdir does not exist: %s\n" % workdir)
-        _write(run_dir, "exit_code", "97")
-        _write(run_dir, "finished_at", spec["started_at"])
-        return 97
-    env = dict(os.environ)
-    env.update({str(k): str(v) for k, v in (spec.get("env") or {}).items()})
-    argv = list(spec["argv"])
-    shell = bool(spec.get("shell"))
-    pilot = spec.get("metadata", {}).get("pilot_seconds") is not None
-    if pilot:
-        argv = [sys.executable, os.path.join(run_dir, "rcf-pilot.py"),
-                os.path.join(run_dir, "pilot-args.json")]
-        shell = False
-    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
-        log.write("# command\n%s\n# workdir\n%s\n" % (" ".join(argv), workdir))
-        log.flush()
-        try:
-            # A shell command is already rendered syntax, not one executable
-            # argument. Windows list2cmdline would quote the entire expression.
-            command = argv[0] if shell and len(argv) == 1 else argv
-            completed = subprocess.run(
-                command,
-                cwd=workdir,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                shell=shell,
-                check=False,
-                **({"creationflags": 0x08000000} if os.name == "nt" else {}),
-            )
-            code = completed.returncode
-        except FileNotFoundError as exc:
-            log.write("RCF: executable not found: %s\n" % (exc,))
-            code = 127
-        except OSError as exc:
-            log.write("RCF: failed to start: %s\n" % (exc,))
-            code = 126
-        except Exception:
-            log.write(traceback.format_exc())
-            code = 126
-    _write(run_dir, "exit_code", str(code))
-    _write(run_dir, "finished_at", __import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime()))
-    return code
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-'''
+# Local commands and pilots share the same standalone tree owner. It
+# outlives the CLI and is the only process allowed to terminate its children.
+SUPERVISOR = PILOT_SCRIPT
 
 
 def _stamp(value: str | None):
@@ -138,15 +61,17 @@ class LocalExecutor(BaseExecutor):
     def submit(self, spec: JobSpec) -> SubmissionReceipt:
         run_dir = Path(spec.run_dir) if spec.run_dir else self.run_dir(spec.run_id)
         run_dir.mkdir(parents=True, exist_ok=True)
-        files = pilot_files(spec.command, pilot_timeout(spec.metadata), posix_shell=False,
-                                          calibration_pilot=spec.metadata.get("pilot_requested", True),
-                                          bash=local_bash())
-        for name, text in files.items():
-            (run_dir / name).write_text(text, encoding="utf-8")
+        timeout = pilot_timeout(spec.metadata)
+        token = spec.metadata.get("supervisor_token") or secrets.token_hex(16)
         supervisor = run_dir / "supervisor.py"
         supervisor.write_text(SUPERVISOR, encoding="utf-8")
         payload = {
             "run_id": spec.run_id,
+            "supervisor_token": token,
+            "timeout_seconds": timeout,
+            "calibration_pilot": timeout is not None and spec.metadata.get("pilot_requested", True),
+            "preamble": spec.command.preamble if timeout is not None else [],
+            "bash": local_bash() if timeout is not None else None,
             "argv": spec.command.argv,
             "shell": spec.command.shell,
             "workdir": spec.command.workdir,
@@ -163,7 +88,7 @@ class LocalExecutor(BaseExecutor):
         )
         try:
             pid = spawn_detached(
-                [os.sys.executable, str(supervisor)],
+                [os.sys.executable, str(supervisor), str(run_dir / "run.json"), token],
                 cwd=str(run_dir),
                 stdout_path=str(run_dir / "bootstrap.log"),
                 stderr_path=str(run_dir / "bootstrap.log"),
@@ -178,6 +103,7 @@ class LocalExecutor(BaseExecutor):
             log_path=str(run_dir / "run.log"),
             extra={
                 "supervisor_pid": pid,
+                "supervisor_token": token,
                 "run_dir": str(run_dir),
                 "project_dir": spec.command.workdir,
             },
@@ -254,11 +180,13 @@ class LocalExecutor(BaseExecutor):
         run_dir = Path(handle.workdir or "")
         exit_raw = self._read(run_dir / "exit_code")
         if exit_raw is not None:
-            try:
-                code = int(exit_raw)
-            except ValueError:
-                code = None
+            code = self._exit_code(exit_raw)
+            if code is None:
+                return self._status_from_exit(None, detail="invalid exit_code file")
+            token = handle.extra.get("supervisor_token")
             state = RunState.SUCCEEDED if code == 0 else RunState.FAILED
+            if code == 143 and token and self._read(run_dir / "cancelled") == token:
+                state = RunState.CANCELLED
             return JobStatus(
                 state=state,
                 exit_code=code,
@@ -276,7 +204,7 @@ class LocalExecutor(BaseExecutor):
         if self._alive(pid):
             return JobStatus(state=RunState.RUNNING, detail=f"pid {pid} alive", observed_at=now_utc())
         return JobStatus(
-            state=RunState.LOST,
+            state=RunState.UNKNOWN,
             detail="process is gone but no exit code was written (killed or host restarted)",
             observed_at=now_utc(),
         )
@@ -296,56 +224,28 @@ class LocalExecutor(BaseExecutor):
         return "\n".join(lines[-max(1, int(tail)) :])
 
     def cancel(self, handle: JobHandle) -> JobStatus:
-        pid = self._pid(handle)
-        if pid is None:
-            # submit() returns as soon as the detached supervisor is spawned;
-            # the supervisor may not have published pid yet on a loaded host.
-            # Wait briefly instead of reporting an un-cancellable pending run.
-            pid_deadline = time.monotonic() + 2.0
-            while pid is None and time.monotonic() < pid_deadline:
-                time.sleep(0.05)
-                pid = self._pid(handle)
-        if pid is None:
-            fallback = handle.extra.get("supervisor_pid") or handle.job_id
-            if fallback is not None and str(fallback).isdigit():
-                candidate = int(fallback)
-                if self._alive(candidate):
-                    pid = candidate
-        if pid is None:
-            return JobStatus(state=RunState.UNKNOWN, detail="no pid recorded yet", observed_at=now_utc())
-        if not self._alive(pid):
-            return self.status(handle)
-        if os.name == "posix":
-            try:
-                os.killpg(os.getpgid(pid), signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except (ProcessLookupError, PermissionError) as exc:
-                    raise ExecutorError(f"cannot signal pid {pid}: {exc}") from exc
-        else:  # pragma: no cover - Windows
-            self.runner.run(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=30)
+        status = self.status(handle)
+        if status.state.terminal or status.state is RunState.UNKNOWN:
+            return status
+        token = handle.extra.get("supervisor_token")
+        if not (handle.workdir and isinstance(token, str) and len(token) == 32
+                and all(ch in "0123456789abcdef" for ch in token)):
+            return self._status_from_exit(None, detail="no bound supervisor, cannot cancel by PID")
+        # A stale PID can never target another process. Only this launch's
+        # supervisor polls this nonce and it confirms exit in its own files.
+        try:
+            (Path(handle.workdir) / ("cancel." + token)).touch(exist_ok=False)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise ExecutorError(f"cannot request local cancellation: {exc}") from exc
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and self._alive(pid):
-            time.sleep(0.1)
-        if self._alive(pid) and os.name == "posix":  # pragma: no cover - stubborn process
-            try:
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-        if self._alive(pid):
-            return JobStatus(
-                state=RunState.UNKNOWN,
-                detail=f"pid {pid} still alive after cancellation request",
-                observed_at=now_utc(),
-            )
-        state = self.status(handle)
-        return JobStatus(
-            state=RunState.CANCELLED if state.state is not RunState.SUCCEEDED else state.state,
-            exit_code=state.exit_code,
-            detail=f"cancel requested for pid {pid}",
-            observed_at=now_utc(),
-        )
+        while time.monotonic() < deadline:
+            status = self.status(handle)
+            if status.state.terminal:
+                return status
+            time.sleep(0.05)
+        return self._status_from_exit(None, detail="supervisor has not confirmed cancellation")
 
     def workdir_changes(
         self, handle: JobHandle, *, limit: int = 50, root: str | None = None

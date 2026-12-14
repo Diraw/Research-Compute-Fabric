@@ -14,6 +14,7 @@ The split matters:
 from __future__ import annotations
 
 import hashlib
+import json
 import posixpath
 import re
 from datetime import datetime
@@ -353,6 +354,7 @@ class ProjectSpec(SpecModel):
     #: (``"data/*.dat"``).  Declared inputs are resolved at plan time: a pattern
     #: that matches nothing blocks the run instead of failing halfway through.
     inputs: list[str] = Field(default_factory=list)
+    reproducibility: Literal["standard", "strict"] = "standard"
     #: How artifacts reach the run directory.  Defaults to the strict contract.
     output_contract: OutputContract = OutputContract.ARGUMENT
     progress: ProgressContract | None = None
@@ -720,6 +722,7 @@ class InputFile(RuntimeModel):
     root: InputRoot = InputRoot.PROJECT
     path: str
     bytes: int
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class InputManifest(RuntimeModel):
@@ -731,6 +734,7 @@ class InputManifest(RuntimeModel):
     """
 
     digest: str
+    mode: Literal["listing", "sha256"] = "listing"
     total_bytes: int
     files: list[InputFile] = Field(default_factory=list)
 
@@ -748,6 +752,21 @@ class InputManifest(RuntimeModel):
         listing = "\n".join(f"{f.root.value}:{f.path}\t{f.bytes}" for f in files)
         digest = hashlib.sha256(listing.encode("utf-8")).hexdigest()
         return cls(digest=digest, total_bytes=sum(f.bytes for f in files), files=files)
+
+    @classmethod
+    def from_hashes(
+        cls, project: dict[str, list[tuple[str, int, str]]], data: dict[str, list[tuple[str, int, str]]]
+    ) -> InputManifest:
+        files = [
+            InputFile(root=root, path=path, bytes=size, sha256=digest)
+            for root, entries in ((InputRoot.PROJECT, project), (InputRoot.DATA, data))
+            for pattern in sorted(entries)
+            for path, size, digest in sorted(entries[pattern])
+        ]
+        encoded = json.dumps([f.model_dump(mode="json") for f in files],
+                             sort_keys=True, separators=(",", ":")).encode("ascii")
+        return cls(mode="sha256", digest=hashlib.sha256(encoded).hexdigest(),
+                   total_bytes=sum(f.bytes for f in files), files=files)
 
     @property
     def data_files(self) -> list[InputFile]:

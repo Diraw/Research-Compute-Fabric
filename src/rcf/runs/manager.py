@@ -7,6 +7,9 @@ connection changes nothing except the timestamp of the next successful poll.
 
 from __future__ import annotations
 
+import secrets
+import time
+
 from ..core.config import Config
 from ..core.errors import (
     AuthFailed,
@@ -170,7 +173,9 @@ class RunManager:
         from ..progress.planning import validate_submission
 
         validate_submission(self.config, self.store, plan)
-        if plan.git_commit or plan.env_fingerprint or plan.inputs is not None:
+        project = self.config.projects.get(plan.request.project_id)
+        if (plan.git_commit or plan.env_fingerprint or plan.inputs is not None
+                or (project and project.reproducibility == "strict")):
             validate_plan(self.config, self.planner, plan)
 
         node = self.config.node(plan.node_id)
@@ -186,6 +191,8 @@ class RunManager:
             log_path=plan.run_dir + "/run.log" if plan.run_dir else None,
             extra={"project_dir": plan.project_path, "submission_uncertain": True},
         )
+        if plan.executor == "local":
+            recovery_handle.extra["supervisor_token"] = secrets.token_hex(16)
         record = RunRecord(
             run_id=plan.run_id,
             plan_id=plan.plan_id,
@@ -216,7 +223,21 @@ class RunManager:
         roots = [expand_root(node, p, self.runner) for p in (plan.project_path, plan.run_dir, plan.result_dir) if p]
         # Short-lived coordination guard closes the cleanup-vs-submission race.
         # The persisted active run protects these roots after the claim commits.
-        token = ledger.acquire_guard(node.id, roots or [str(self.config.home)], operation="run.submit", owner_id=plan.run_id)
+        try:
+            token = ledger.acquire_guard(node.id, roots or [str(self.config.home)],
+                                         operation="run.submit", owner_id=plan.run_id)
+        except Conflict as exc:
+            # A simultaneous replay can observe our own short-lived guard
+            # before the winner commits. Wait only for its durable claim.
+            guard = exc.detail.get("guard", {})
+            if guard.get("operation") == "run.submit" and guard.get("owner_id") == plan.run_id:
+                deadline = time.monotonic() + 1
+                while time.monotonic() < deadline:
+                    existing = self.store.get_run(plan.run_id)
+                    if existing is not None:
+                        return existing
+                    time.sleep(0.01)
+            raise
         try:
             record, claimed = self.store.claim_submission(record, keys=leased)
         finally:
@@ -224,7 +245,10 @@ class RunManager:
         if not claimed:
             return record
         try:
-            receipt = executor.submit(job_spec_from_plan(plan))
+            job = job_spec_from_plan(plan)
+            if plan.executor == "local":
+                job.metadata["supervisor_token"] = recovery_handle.extra["supervisor_token"]
+            receipt = executor.submit(job)
         except Exception as exc:
             # A transport failure happens *after* the remote side may have
             # started the job. Recording FAILED there would be a lie that leads
@@ -335,7 +359,8 @@ class RunManager:
         if recovered:
             record.handle.extra.pop("submission_uncertain", None)
         changed = (
-            cleared_error
+            record.state_observed_at is None
+            or cleared_error
             or recovered
             or status.state is not record.state
             or status.exit_code != record.exit_code
@@ -374,6 +399,8 @@ class RunManager:
                     "exit_code": status.exit_code,
                 },
             )
+        elif not self.store.confirm_observation(record):
+            return self.get(record.run_id)
         if became_terminal and status.state in (RunState.FAILED, RunState.LOST):
             # After the state event, for two reasons: the trail should read
             # cause after effect, and a diagnosis that fails must not cost the
@@ -551,12 +578,15 @@ class RunManager:
             return self.get(run_id)
         record.state = status.state
         record.exit_code = status.exit_code if status.exit_code is not None else record.exit_code
-        record.finished_at = now_utc()
+        record.finished_at = status.finished_at or status.observed_at
+        record.error = None
+        self._verify_artifacts(record, executor)
         record.state_observed_at = status.observed_at
         record.last_observed_at = status.observed_at
         if not self.store.update_run(record):
             return self.get(run_id)
-        self._event(run_id, "cancelled", status.detail, {"scheduler_state": status.scheduler_state})
+        event = "cancelled" if status.state is RunState.CANCELLED else "cancel_already_finished"
+        self._event(run_id, event, status.detail, {"scheduler_state": status.scheduler_state})
         self.store.record_audit(
             actor=actor,
             operation="run.cancel",

@@ -285,3 +285,81 @@ def test_missing_registry_entry_requires_new_plan(evidence, registry):
         validate_plan(config, planner, plan)
     assert exc.value.hint and "plan" in exc.value.hint.lower()
     assert exc.value.detail["plan_id"] == plan.plan_id
+
+
+@pytest.mark.parametrize("target", ["checkout", "data"])
+def test_strict_hashes_reject_same_size_replacement(evidence, target):
+    import hashlib
+
+    config, planner, plan = evidence
+    project = config.project("demo")
+    project.reproducibility = "strict"
+    check, plan.inputs = planner._inputs_check(project, config.node("local"), plan.project_path)
+    assert check.status.value == "ok"
+    assert plan.inputs.mode == "sha256"
+    assert [item.sha256 for item in plan.inputs.files] == [
+        hashlib.sha256(content).hexdigest() for content in (b"abc", b"1234")
+    ]
+    validate_plan(config, planner, plan)
+    if target == "checkout":
+        (Path(plan.project_path) / "sample.dat").write_bytes(b"xyz")
+    else:
+        (Path(project.data_path_for("local")) / "sample.bin").write_bytes(b"9876")
+    with pytest.raises(Conflict) as exc:
+        validate_plan(config, planner, plan)
+    assert_replan(exc.value, "inputs")
+
+
+def test_strict_mode_cannot_be_downgraded(evidence):
+    config, planner, plan = evidence
+    project = config.project("demo")
+    project.reproducibility = "strict"
+    _, plan.inputs = planner._inputs_check(project, config.node("local"), plan.project_path)
+    project.reproducibility = "standard"
+    with pytest.raises(Conflict):
+        validate_plan(config, planner, plan)
+
+
+def test_strict_scanner_rejects_traversal_and_changed_file(evidence, monkeypatch):
+    from rcf.core import input_hashes
+
+    config, planner, plan = evidence
+    project = config.project("demo")
+    project.reproducibility = "strict"
+    project.inputs = ["../data/*.bin"]
+    check, manifest = planner._inputs_check(project, config.node("local"), plan.project_path)
+    assert manifest is None and check.status.value == "fail"
+    original = input_hashes._digest
+
+    def mutate(path, before):
+        Path(path).write_bytes(b"modified while scanning")
+        return original(path, before)
+
+    monkeypatch.setattr(input_hashes, "_digest", mutate)
+    project.inputs = ["*.dat"]
+    check, manifest = planner._inputs_check(project, config.node("local"), plan.project_path)
+    assert manifest is None and check.status.value == "fail"
+
+
+def test_strict_remote_script_matches_local(tmp_path, bash_binary):
+    import json
+    import sys
+
+    from conftest import local_node, posix_fs, ssh_node
+
+    from rcf.core.runner import SubprocessRunner
+
+    sample = tmp_path / "two words"
+    sample.mkdir()
+    (sample / "a'b.dat").write_bytes(b"123")
+    patterns = ["**/*.dat", "two words/a'b.dat"]
+    ops = NodeOps(Mock())
+    runner = SubprocessRunner()
+
+    def shell(node, script, timeout):
+        script = script.replace("python3 -I", '"' + posix_fs(sys.executable) + '" -I')
+        return runner.run([bash_binary, "-s"], stdin=script, timeout=timeout)
+
+    ops._shell = shell
+    local = ops.hash_inputs(local_node(), str(tmp_path), patterns)
+    assert ops.hash_inputs(ssh_node(), posix_fs(tmp_path), patterns) == json.loads(json.dumps(local))

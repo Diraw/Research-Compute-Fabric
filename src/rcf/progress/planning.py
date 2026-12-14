@@ -54,6 +54,14 @@ def workload_key(config, plan) -> str:
     # Calibration describes the computation, not retention/budget policy: changing
     # a budget or progress threshold must never require a fresh pilot by itself.
     project_identity = project.model_dump(mode="json")
+    # Keep existing standard-mode calibration keys byte-compatible.
+    if project_identity.get("reproducibility") == "standard":
+        project_identity.pop("reproducibility")
+    inputs = plan.inputs.model_dump(mode="json") if plan.inputs else None
+    if inputs and inputs["mode"] == "listing":
+        inputs.pop("mode")
+        for item in inputs["files"]:
+            item.pop("sha256", None)
     for policy_key in ("progress", "runtime_budget_seconds", "storage_budget_bytes",
                        "storage_budget_files", "storage_keep_recent_runs", "disposable_globs",
                        "sync_exclude", "sync_include", "name", "description", "notes"):
@@ -69,7 +77,7 @@ def workload_key(config, plan) -> str:
         "params": plan.request.params, "requirements": requirements, "override": plan.request.command_override,
         "env_id": plan.env_id, "env_fingerprint": plan.env_fingerprint,
         "git_commit": plan.git_commit, "git_dirty": plan.git_dirty,
-        "inputs": plan.inputs.model_dump(mode="json") if plan.inputs else None,
+        "inputs": inputs,
     }, length=64)
 
 

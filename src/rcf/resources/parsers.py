@@ -447,19 +447,13 @@ def parse_sacct_step_exit(text: str, *, job_id: str, step: str = "batch") -> int
 
 
 def parse_slurm_exit_code(raw: str | None) -> int | None:
-    """``0:0`` → 0; ``1:0`` → 1; ``0:15`` → 15 (signal terminated)."""
-
-    if not raw or raw in {"", "None", "N/A"}:
+    """Require the entire accounting code. A signal maps to 128 + signal."""
+    if not raw or not re.fullmatch(r"[0-9]{1,3}:[0-9]{1,3}", raw):
         return None
-    main, _, signal = raw.partition(":")
-    code = _int(main)
-    if code is None:
+    code, sig = map(int, raw.split(":"))
+    if code > 255 or sig > 255:
         return None
-    if code == 0 and signal:
-        signal_code = _int(signal)
-        if signal_code:
-            return 128 + signal_code
-    return code
+    return (128 + sig) if code == 0 and sig else code
 
 
 # --------------------------------------------------------------------------- #

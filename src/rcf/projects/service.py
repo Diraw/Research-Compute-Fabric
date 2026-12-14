@@ -69,7 +69,7 @@ class ProjectService:
         commit = state.get("rcf_commit") or None
         branch = state.get("rcf_branch") or None
         dirty_raw = state.get("rcf_dirty")
-        dirty = None if dirty_raw is None else dirty_raw == "yes"
+        dirty = {"yes": True, "no": False}.get(dirty_raw)
         if commit:
             checks.append(Check(name="commit", status=ProbeStatus.OK, detail=commit[:12]))
         if dirty:

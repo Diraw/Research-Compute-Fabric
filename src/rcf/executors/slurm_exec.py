@@ -290,7 +290,12 @@ class SlurmExecutor(BaseExecutor):
 
     # -- observe ------------------------------------------------------------ #
     def _read_file(self, path: str, timeout: float | None = None) -> str | None:
-        result = self.transport.run(f"cat {shquote(path)} 2>/dev/null || true", timeout=timeout or self.query_timeout)
+        quoted = shquote(path)
+        result = self.transport.run(
+            f"if [ -f {quoted} ]; then cat {quoted} 2>/dev/null || echo INVALID; "
+            f"[ -s {quoted} ] || echo INVALID; fi",
+            timeout=timeout or self.query_timeout,
+        )
         text = result.stdout.strip()
         return text or None
 
@@ -300,10 +305,9 @@ class SlurmExecutor(BaseExecutor):
         #    scheduler database purge, and the fastest path for short jobs.
         exit_raw = self._read_file(posixpath.join(run_dir, "exit_code"))
         if exit_raw is not None:
-            try:
-                code = int(exit_raw)
-            except ValueError:
-                code = None
+            code = self._exit_code(exit_raw)
+            if code is None:
+                return self._status_from_exit(None, detail="invalid exit_code file")
             state = RunState.SUCCEEDED if code == 0 else RunState.FAILED
             return JobStatus(
                 state=state,
@@ -338,7 +342,9 @@ class SlurmExecutor(BaseExecutor):
                     # a job killed while pending has no batch step at all; in that
                     # case there is no exit code to report.
                     code = parsers.parse_sacct_step_exit(sacct.stdout, job_id=job_id)
-                if state is RunState.SUCCEEDED and code not in (0, None):
+                if state is RunState.SUCCEEDED and code is None:
+                    return self._status_from_exit(None, detail="invalid or absent sacct exit code")
+                if state is RunState.SUCCEEDED and code != 0:
                     state = RunState.FAILED
                 return JobStatus(
                     state=state,
@@ -358,6 +364,8 @@ class SlurmExecutor(BaseExecutor):
             parts = [p.strip() for p in line.split("|")]
             raw_state = parts[0] if parts else ""
             state = map_slurm_state(raw_state)
+            if state is RunState.SUCCEEDED:
+                return self._status_from_exit(None, detail="squeue completed without an exit receipt")
             detail = f"squeue state={raw_state}"
             if len(parts) > 3 and parts[3]:
                 detail += f" reason={parts[3]}"

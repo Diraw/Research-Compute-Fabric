@@ -35,6 +35,7 @@ RCF 把这些答案放进同一条链路：**plan → review → submit → obse
 | 节点登记与探测 | Local / SSH / Slurm；只读探测 CPU、内存、磁盘、GPU 与分区 |
 | 计划与执行 | 先 `run plan` 审阅，再 `run submit --yes`；阻塞项存在时拒绝提交 |
 | 运行观测 | 状态、日志、退出码、事件、结果清单；不确定提交保持 `unknown` |
+| 严格复现（可选） | 项目设置 `reproducibility = "strict"` 后，提交前复查干净的 Git 版本、环境指纹和输入内容 SHA-256 |
 | 环境证据 | 环境指纹、漂移、`env lock`，以及按路径所有权放行的安装计划 |
 | 代码与数据 | `project sync` / `project push`，按内容差异传输并逐文件校验 |
 | 存储治理 | 台账、扫描、两阶段清理；删除必须审阅具体文件清单并再次确认 |

@@ -996,3 +996,36 @@ def test_local_node_may_name_a_windows_executable():
     command = PlannedCommand(argv=["C:/tools/python.exe", "run.py"], workdir="C:/proj")
     local = NodeSpec(id="laptop", kind=NodeKind.LOCAL)
     assert command_path_checks(command, local, where="entrypoint") == []
+
+
+@pytest.mark.parametrize("indices", [(1, 0), (1,), (0, 1)])
+def test_gpu_binding_by_device_index(svc, indices):
+    cards = [gpu(i, f"GPU-{i}") for i in indices]
+    for card in cards:
+        card.memory_total_mb = 24576 if card.index == 1 else 4096
+    use_snapshot(svc, snapshot(cards))
+    plan = svc.plan_run({"project_id": "demo", "params": {"seed": 1, "seconds": 0},
+                         "requirements": {"gpus": 1, "gpu_memory_gb": 8}})
+    assert not [c for c in plan["checks"] if c["status"] == "fail"]
+    assert plan["gpu_leases"] == ["GPU-1"]
+    assert plan["command"]["env"]["CUDA_VISIBLE_DEVICES"] == "1"
+    assert plan["command"]["env"]["RCF_GPU_KEYS"] == "GPU-1"
+
+
+@pytest.mark.parametrize("cards", [[gpu(0, "A"), gpu(0, "B")], [gpu(0, "A"), gpu(1, "A")]])
+def test_ambiguous_gpu_identity_blocks(svc, cards):
+    use_snapshot(svc, snapshot(cards))
+    plan = svc.plan_run({"project_id": "demo", "params": {"seed": 1, "seconds": 0},
+                         "requirements": {"gpus": 1}})
+    assert any(c["name"] == "gpu_availability" and c["status"] == "fail" for c in plan["checks"])
+    assert not plan["gpu_leases"]
+
+
+def test_real_uuid_pins_cuda_and_lease_to_same_device(svc):
+    uuid = "GPU-11111111-1111-1111-1111-111111111111"
+    use_snapshot(svc, snapshot([gpu(4, uuid)]))
+    plan = svc.plan_run({"project_id": "demo", "params": {"seed": 1, "seconds": 0},
+                         "requirements": {"gpus": 1}})
+    assert plan["gpu_leases"] == [uuid]
+    assert plan["command"]["env"]["CUDA_VISIBLE_DEVICES"] == uuid
+    assert uuid in plan["command"]["preview"]

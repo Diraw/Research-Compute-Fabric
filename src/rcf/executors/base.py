@@ -7,6 +7,7 @@ after the controlling process has exited: state, exit code, logs, cancel.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Protocol, runtime_checkable
 
 from ..core.models import (
@@ -73,6 +74,15 @@ class BaseExecutor:
             " ".join(_shell_word(a) for a in command.argv) if not command.shell else " ".join(command.argv)
         )
         return "\n".join(lines)
+
+    @staticmethod
+    def _exit_code(raw: str | None) -> int | None:
+        # Supervisors write a signed return code or a Windows DWORD. Python's
+        # int() alone also accepts underscores and non-ASCII decimal digits.
+        if raw is None or not re.fullmatch(r"-?[0-9]{1,10}", raw):
+            return None
+        value = int(raw)
+        return value if -(2**31) <= value < 2**32 else None
 
     def _status_from_exit(self, exit_code: int | None, *, detail: str = "") -> JobStatus:
         from ..core.ids import now_utc

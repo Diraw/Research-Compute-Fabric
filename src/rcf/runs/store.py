@@ -151,6 +151,10 @@ CREATE TABLE IF NOT EXISTS environment_applies (
     results_json TEXT NOT NULL DEFAULT '[]',
     error_json TEXT
 );
+CREATE TABLE IF NOT EXISTS environment_dispatch (
+    apply_id TEXT PRIMARY KEY REFERENCES environment_applies(apply_id) ON DELETE CASCADE,
+    ticket TEXT NOT NULL
+);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_env_apply_running
     ON environment_applies(env_id, node_id) WHERE state = 'running';
 CREATE INDEX IF NOT EXISTS ix_env_applies_started ON environment_applies(started_at);
@@ -372,6 +376,19 @@ class Store:
             )
             self._conn.commit()
 
+    def confirm_observation(self, record: RunRecord) -> bool:
+        """Refresh only the clocks, without replaying an old handle or state."""
+        stamp = iso(record.state_observed_at)
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE runs SET state_observed_at=?, last_observed_at=? WHERE run_id=? AND state=? "
+                "AND error IS NULL AND (last_observed_at IS NULL OR last_observed_at <= ?) "
+                "AND (state_observed_at IS NULL OR state_observed_at <= ?)",
+                (stamp, stamp, record.run_id, record.state.value, stamp, stamp),
+            )
+            self._conn.commit()
+            return cursor.rowcount == 1
+
     def record_observation_error(self, run_id: str, error: str) -> None:
         """An unsuccessful probe changes metadata, never the saved run state."""
 
@@ -585,7 +602,8 @@ class Store:
 
     # -- environment applies ------------------------------------------------- #
     def create_environment_apply(
-        self, *, apply_id: str, env_id: str, node_id: str, plan: dict[str, Any]
+        self, *, apply_id: str, env_id: str, node_id: str, plan: dict[str, Any],
+        ticket: str | None = None,
     ) -> dict[str, Any]:
         """Start the durable record before the worker touches the node.
 
@@ -596,7 +614,7 @@ class Store:
 
         now = iso(now_utc())
         try:
-            with self._lock:
+            with self._lock, self._conn:
                 self._conn.execute(
                     "INSERT INTO environment_applies"
                     "(apply_id, env_id, node_id, state, started_at, updated_at, plan_json)"
@@ -604,7 +622,8 @@ class Store:
                     (apply_id, env_id, node_id, "running", now, now,
                      json.dumps(plan, ensure_ascii=False, default=str)),
                 )
-                self._conn.commit()
+                if ticket is not None:
+                    self._conn.execute("INSERT INTO environment_dispatch VALUES (?, ?)", (apply_id, ticket))
         except sqlite3.IntegrityError as exc:
             existing = self._one(
                 "SELECT apply_id FROM environment_applies"
@@ -624,6 +643,15 @@ class Store:
         result = self.get_environment_apply(apply_id)
         assert result is not None
         return result
+
+    def claim_environment_dispatch(self, apply_id: str, ticket: str) -> bool:
+        """Only the launch authorized for this running apply can consume the ticket."""
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "DELETE FROM environment_dispatch WHERE apply_id=? AND ticket=? AND EXISTS "
+                "(SELECT 1 FROM environment_applies WHERE apply_id=? AND state='running')",
+                (apply_id, ticket, apply_id),
+            ).rowcount == 1
 
     def touch_environment_apply(self, apply_id: str) -> None:
         """Heartbeat: a running job with no updates for too long is not live."""
@@ -645,7 +673,7 @@ class Store:
         results.append(result)
         with self._lock:
             self._conn.execute(
-                "UPDATE environment_applies SET results_json = ?, updated_at = ? WHERE apply_id = ?",
+                "UPDATE environment_applies SET results_json = ?, updated_at = ? WHERE apply_id = ? AND state='running'",
                 (json.dumps(results, ensure_ascii=False, default=str), iso(now_utc()), apply_id),
             )
             self._conn.commit()
@@ -666,12 +694,13 @@ class Store:
         with self._lock:
             self._conn.execute(
                 "UPDATE environment_applies SET state = ?, finished_at = ?, updated_at = ?,"
-                " results_json = ?, error_json = ? WHERE apply_id = ?",
+                " results_json = ?, error_json = ? WHERE apply_id = ? AND state='running'",
                 (state, now, now,
                  json.dumps(stored, ensure_ascii=False, default=str),
                  json.dumps(error, ensure_ascii=False, default=str) if error is not None else None,
                  apply_id),
             )
+            self._conn.execute("DELETE FROM environment_dispatch WHERE apply_id=?", (apply_id,))
             self._conn.commit()
 
     def get_environment_apply(self, apply_id: str) -> dict[str, Any] | None:
@@ -698,20 +727,18 @@ class Store:
         """
 
         cutoff = iso(now_utc() - timedelta(seconds=older_than_seconds))
-        rows = self._all(
-            "SELECT apply_id FROM environment_applies WHERE state = 'running' AND updated_at < ?",
-            (cutoff,),
-        )
-        for row in rows:
-            self.finish_environment_apply(
-                row["apply_id"],
-                state="failed",
-                error={
-                    "code": "stale_apply",
-                    "message": "the control process stopped updating this apply; the node may still be running it",
-                },
-            )
-        return len(rows)
+        now = iso(now_utc())
+        error = {"code": "stale_apply", "message":
+                 "the control process stopped updating this apply; the node may still be running it"}
+        with self._lock, self._conn:
+            changed = self._conn.execute(
+                "UPDATE environment_applies SET state='failed', finished_at=?, updated_at=?, error_json=? "
+                "WHERE state='running' AND updated_at < ?", (now, now, json.dumps(error), cutoff)
+            ).rowcount
+            if changed:
+                self._conn.execute("DELETE FROM environment_dispatch WHERE apply_id IN "
+                                   "(SELECT apply_id FROM environment_applies WHERE state='failed')")
+            return changed
 
     @staticmethod
     def _environment_apply_row(row: sqlite3.Row) -> dict[str, Any]:

@@ -179,8 +179,8 @@ def spawn_detached(
 ) -> int:
     """Start a process that must outlive the caller; return its pid.
 
-    Used only by the local executor: a compute job cannot be a child of a CLI
-    invocation that exits immediately.  Output always goes to files so the
+    Used by local jobs and environment workers that need to outlive a CLI
+    invocation. Output always goes to files or the null device so the
     detached process holds no pipe that could block.
     """
 

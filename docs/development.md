@@ -7,20 +7,22 @@
 ```bash
 uv sync
 uv run pytest -m "not integration" -p no:cacheprovider  # 离线全套，最终统计以 docs/status.md 为准
-uv run pytest -n 8 -m "not integration" -p no:cacheprovider  # 同一套测试并行跑（pytest-xdist）
+uv run pytest -n 2 --dist loadgroup -m "not integration" --ignore=tests/integration --ignore=tests/e2e/test_pilot_workflow.py --ignore=tests/unit/test_runner.py -p no:cacheprovider
+uv run pytest tests/e2e/test_pilot_workflow.py tests/unit/test_runner.py -p no:cacheprovider
 uv run ruff check --no-respect-gitignore src tests
 uv build --offline            # 修改后检查 wheel/sdist 内确实包含 src/rcf/runs
 uv run rcf --home <某个测试 home> doctor
 ```
 
-不要在没跑测试的情况下声称改动完成。
+Windows 上 `--dist loadgroup` 会把依赖 Git Bash 夹具的用例放到同一工作进程，减少进程启动竞争。
+墙钟敏感用例单独串行跑。缺失能力需记录具体跳过原因，不能把重试成功算作首次并行通过。
 
 ## 2. 三条硬规则
 
 ### 2.1 外部进程只能从 `core/runner.py` 出去
 
 要执行命令，接受一个 `Runner` 参数并调用 `runner.run(argv, ...)`。
-**不要**在业务模块里 `import subprocess`。唯一例外是 `executors/local_exec.py` 用
+**不要**在业务模块里 `import subprocess`。本机作业与独立环境工作进程用
 `spawn_detached`（它要「脱离父进程」，不是「执行并等待」）。
 
 理由：远程命令的引号、超时、错误分类、测试替身全部集中在一个地方。
