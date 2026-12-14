@@ -50,6 +50,8 @@ def build_manifest(
             "finished_at": payload.get("finished_at"),
             "duration_seconds": duration_seconds(payload),
             "job_id": handle.get("job_id"),
+            **({"gpu1_guard": handle["extra"]["gpu1_guard"]}
+               if "gpu1_guard" in (handle.get("extra") or {}) else {}),
             # When this record was last confirmed by a probe.  A manifest is a
             # snapshot; without this a reader cannot tell a fresh result from one
             # written before an outage.

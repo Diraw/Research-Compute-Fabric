@@ -1,0 +1,8 @@
+# Merge this table into the existing lab-hpc entry in your private nodes.toml.
+# Also pass --gpu1-guard or gpu1_guard=true for each selected run.
+[nodes.lab-hpc.slurm.gpu1_guard]
+mode = "race"  # absent/off by default. Use "verify" after administrator isolation.
+denied_uuids = ["GPU-bd17870f-8f01-9f88-1b77-98947b9ae960"]
+queue_seconds = 300
+hold_seconds = 60
+python = "python3"  # use a shared absolute interpreter if absent from either PATH

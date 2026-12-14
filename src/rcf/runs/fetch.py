@@ -64,6 +64,9 @@ class ResultFetcher:
                 f"run {record.run_id!r} was never submitted; nothing to fetch",
                 detail={"run_id": record.run_id},
             )
+        guard = record.handle.extra.get("gpu1_guard")
+        if guard is not None and (not record.state.terminal or not guard.get("winner")):
+            raise UnsupportedOperation("gpu1 fetch requires a confirmed terminal winner")
         if limit < 1:
             raise RcfError("fetch limit must be positive")
         # Do not resolve: that would conceal a symlink/reparse parent.
@@ -104,6 +107,7 @@ class ResultFetcher:
             "source": source.origin, "source_root": source.root, "fetched_at": created_at,
             "copy_receipt": {
                 "source_node": record.node_id, "source_root": source.root,
+                **({"gpu1_guard": guard} if guard is not None else {}),
                 # The main storage layer may identify a configured local root.
                 "dest_node": "controller", "dest_root": str(dest),
                 "entries": receipt_entries, "complete": bool(result["verified"]),
@@ -130,6 +134,8 @@ class ResultFetcher:
             raise ExecutorError(f"output manifest exceeds fetch limit {limit}")
         if entries:
             return SourceSet(root=_listed_root(entries, root), entries=entries, origin="output_dir")
+        if "gpu1_guard" in record.handle.extra:
+            raise NotFound("guarded winner has no declared outputs; refusing project-wide fallback")
         changes_fn = getattr(executor, "workdir_changes", None)
         changes = (
             changes_fn(record.handle, limit=limit + 1, root=record.workdir)

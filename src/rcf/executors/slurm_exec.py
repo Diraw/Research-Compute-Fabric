@@ -171,25 +171,22 @@ class SlurmExecutor(BaseExecutor):
             "rcf_schema": 1,
             **spec.metadata,
         }
+        files = {
+            "run.json": json.dumps(metadata, indent=2, ensure_ascii=False, sort_keys=True),
+            "sbatch.sh": script,
+            **pilot_files(
+                spec.command, pilot_timeout(spec.metadata),
+                calibration_pilot=spec.metadata.get("pilot_requested", True),
+            ),
+            "params.json": json.dumps(spec.metadata.get("params", {}), indent=2, ensure_ascii=False, sort_keys=True),
+        }
+        if spec.resources.gpu1_guard:
+            from .gpu1 import submit_guarded
+
+            return submit_guarded(self, spec, run_dir, partition, files)
         upload = " && ".join(
-            [
-                self.transport.write_file_command(
-                    posixpath.join(run_dir, "run.json"),
-                    json.dumps(metadata, indent=2, ensure_ascii=False, sort_keys=True),
-                ),
-                self.transport.write_file_command(posixpath.join(run_dir, "sbatch.sh"), script),
-                *[
-                    self.transport.write_file_command(posixpath.join(run_dir, name), text)
-                    for name, text in pilot_files(
-                        spec.command, pilot_timeout(spec.metadata),
-                        calibration_pilot=spec.metadata.get("pilot_requested", True),
-                    ).items()
-                ],
-                self.transport.write_file_command(
-                    posixpath.join(run_dir, "params.json"),
-                    json.dumps(spec.metadata.get("params", {}), indent=2, ensure_ascii=False, sort_keys=True),
-                ),
-            ]
+            self.transport.write_file_command(posixpath.join(run_dir, name), text)
+            for name, text in files.items()
         )
         self.transport.run_checked(upload, what="upload run directory", timeout=self.submit_timeout)
 
@@ -300,6 +297,10 @@ class SlurmExecutor(BaseExecutor):
         return text or None
 
     def status(self, handle: JobHandle) -> JobStatus:
+        if "gpu1_guard" in handle.extra:
+            from .gpu1 import observe_guarded
+
+            return observe_guarded(self, handle, "status")
         run_dir = handle.workdir or ""
         # 1) Our own completion marker: the only evidence that survives a
         #    scheduler database purge, and the fastest path for short jobs.
@@ -400,7 +401,7 @@ class SlurmExecutor(BaseExecutor):
     def exists(self, handle: JobHandle) -> bool:
         """True when the run directory is still present on the login node."""
 
-        run_dir = shquote(handle.workdir or "")
+        run_dir = shquote((handle.workdir or "") + (".gpu1" if "gpu1_guard" in handle.extra else ""))
         probe = self.transport.run(
             f"[ -d {run_dir} ] && echo yes || echo no", timeout=self.query_timeout
         )
@@ -408,6 +409,8 @@ class SlurmExecutor(BaseExecutor):
 
     def logs(self, handle: JobHandle, *, tail: int = 200) -> str:
         run_dir = handle.workdir or ""
+        if "gpu1_guard" in handle.extra and not handle.job_id:
+            return json.dumps(handle.extra["gpu1_guard"], indent=2)
         result = self.transport.run(tail_command(run_dir, tail), timeout=self.query_timeout)
         text = result.stdout
         if "RCF: run.log not found" in text and not self.exists(handle):
@@ -429,6 +432,10 @@ class SlurmExecutor(BaseExecutor):
         return text
 
     def cancel(self, handle: JobHandle) -> JobStatus:
+        if "gpu1_guard" in handle.extra:
+            from .gpu1 import observe_guarded
+
+            return observe_guarded(self, handle, "cancel")
         if not handle.job_id:
             return JobStatus(state=RunState.UNKNOWN, detail="no job id", observed_at=now_utc())
         result = self.transport.run(

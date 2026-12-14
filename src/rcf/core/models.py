@@ -27,6 +27,7 @@ from pydantic import (
     Field,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -91,7 +92,25 @@ class SlurmCommands(SpecModel):
     sinfo: str = "sinfo"
 
 
+class Gpu1Guard(SpecModel):
+    mode: Literal["off", "race", "verify"] = "off"
+    python: str = Field(default="python3", min_length=1)
+    denied_uuids: list[str] = Field(default_factory=list)
+    queue_seconds: int = Field(default=300, ge=1, le=86400)
+    hold_seconds: int = Field(default=60, ge=1, le=600)
+
+    @model_validator(mode="after")
+    def validate_denylist(self) -> Gpu1Guard:
+        if self.mode == "race" and not self.denied_uuids:
+            raise ValueError("race requires a GPU UUID denylist")
+        for value in self.denied_uuids:
+            if not re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+                raise ValueError("expected a full physical GPU UUID")
+        return self
+
+
 class SlurmSpec(SpecModel):
+    gpu1_guard: Gpu1Guard = Field(default_factory=Gpu1Guard)
     default_partition: str | None = None
     partitions: list[str] = Field(default_factory=list)
     account: str | None = None
@@ -672,6 +691,15 @@ class ResourceRequirements(SpecModel):
     gpu_memory_gb: int | None = Field(default=None, ge=1, le=1024)
     #: Allow sharing a GPU with another RCF run (explicit, never implicit).
     allow_shared_gpu: bool = False
+    gpu1_guard: bool = False
+
+    @model_serializer(mode="wrap")
+    def _serialize_resources(self, handler):
+        # Preserve ordinary requests, workload keys and saved run metadata.
+        data = handler(self)
+        if not self.gpu1_guard:
+            data.pop("gpu1_guard", None)
+        return data
 
 
 class RunRequest(SpecModel):

@@ -26,6 +26,13 @@ behavior, and every entry states the verification boundary.
   and per-project statistics use the managed run records. `rcf mcp tools` and
   the MCP server list the 33 managed tools documented in `docs/agent-guide.md`.
 
+### Added
+
+- Opt-in lab-hpc gpu1 single-GPU guard for CLI and MCP plans. Choose two bounded
+  Slurm candidates or one UUID-verified allocation. One run tracks all IDs,
+  arbitration, cancellation, accounting and verified fetch receipts.
+  See [operator guide](docs/gpu1-guard.md) and [verification status](docs/status.md).
+
 ### Fixed
 
 - POSIX disk probes use the C locale and validate disk rows before reporting

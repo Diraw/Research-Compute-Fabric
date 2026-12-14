@@ -51,6 +51,11 @@ def workload_key(config, plan) -> str:
     requirements = plan.request.requirements.model_dump(mode="json")
     # A Slurm walltime is a limit, not workload identity or measured ETA.
     requirements.pop("time_minutes", None)
+    node = config.node(plan.node_id).model_dump(mode="json")
+    if not requirements.get("gpu1_guard"):
+        # Keep calibration keys stable for all ordinary workloads.
+        if node.get("slurm"):
+            node["slurm"].pop("gpu1_guard", None)
     # Calibration describes the computation, not retention/budget policy: changing
     # a budget or progress threshold must never require a fresh pilot by itself.
     project_identity = project.model_dump(mode="json")
@@ -73,7 +78,7 @@ def workload_key(config, plan) -> str:
     return stable_hash({
         "evidence_version": CALIBRATION_EVIDENCE_VERSION,
         "contract_fingerprint": contract_fingerprint(project.progress, total),
-        "project": project_identity, "node": config.node(plan.node_id).model_dump(mode="json"),
+        "project": project_identity, "node": node,
         "params": plan.request.params, "requirements": requirements, "override": plan.request.command_override,
         "env_id": plan.env_id, "env_fingerprint": plan.env_fingerprint,
         "git_commit": plan.git_commit, "git_dirty": plan.git_dirty,

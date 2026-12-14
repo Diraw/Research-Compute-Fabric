@@ -216,6 +216,13 @@ class RunManager:
             submitted_at=now_utc(),
             sweep_id=sweep_id,
         )
+        if requirements.gpu1_guard:
+            from ..executors.gpu1 import guard_check, recovery_info
+
+            check = guard_check(node, requirements, plan.partition, plan.command)
+            if check.blocking or check not in plan.checks:
+                raise Conflict("gpu1 guard changed since planning; review a new plan")
+            record.handle.extra.update(recovery_info(node, plan.run_id))
         from ..storage.ledger import Ledger
         from ..storage.roots import expand_root
 
@@ -328,6 +335,9 @@ class RunManager:
             return record
         node = self.config.node(record.node_id)
         executor = build_executor(self.config, node, self.runner)
+        before_guard = record.handle.extra.get("gpu1_guard")
+        if before_guard:
+            before_guard = before_guard.copy()
         try:
             status = executor.status(record.handle)
         except Exception as exc:
@@ -340,7 +350,8 @@ class RunManager:
         # A probe that succeeds makes an earlier failure history: the stored
         # error must not outlive it, otherwise a finished run keeps advertising
         # an observation failure that no longer describes anything.
-        cleared_error = record.error is not None
+        guarded = before_guard is not None
+        cleared_error = record.error is not None and not (guarded and status.state is RunState.UNKNOWN)
         if cleared_error:
             record.error = None
             self._event(
@@ -349,12 +360,16 @@ class RunManager:
                 "observation recovered; previous error cleared",
             )
 
+        guard_error_changed = guarded and status.state is RunState.UNKNOWN and record.error != status.detail
+        if guard_error_changed:
+            record.error = status.detail
         uncertain = record.handle.extra.get("submission_uncertain", False)
-        if uncertain and status.state is RunState.PENDING and not record.handle.job_id:
+        if uncertain and status.state is RunState.PENDING and not record.handle.job_id and not guarded:
             # An empty directory only proves an upload, not an accepted launch.
             status.state = RunState.UNKNOWN
         recovered = uncertain and (
             status.state.terminal or status.state is RunState.RUNNING or record.handle.job_id
+            or (guarded and status.state is RunState.PENDING)
         )
         if recovered:
             record.handle.extra.pop("submission_uncertain", None)
@@ -364,6 +379,8 @@ class RunManager:
             or recovered
             or status.state is not record.state
             or status.exit_code != record.exit_code
+            or before_guard != record.handle.extra.get("gpu1_guard")
+            or guard_error_changed
         )
         record.state = status.state
         record.exit_code = status.exit_code if status.exit_code is not None else record.exit_code
@@ -555,7 +572,7 @@ class RunManager:
                 hint="inspect the run directory/scheduler before releasing resources or creating a new plan",
                 detail={"run_id": run_id, "state": record.state.value},
             )
-        if record.handle.extra.get("submission_uncertain"):
+        if record.handle.extra.get("submission_uncertain") and "gpu1_guard" not in record.handle.extra:
             record = self._refresh_record(record)
             if record.state.terminal:
                 return record
@@ -573,7 +590,12 @@ class RunManager:
             # the run is cancelled, and keep any GPU lease.
             record.error = f"cancel not confirmed: {status.detail}"[:600]
             record.last_observed_at = status.observed_at
-            self.store.record_observation_error(run_id, record.error)
+            if "gpu1_guard" in record.handle.extra:
+                # Retain recovered IDs and cancellation requests even while Slurm drains.
+                record.state = status.state
+                self.store.update_run(record)
+            else:
+                self.store.record_observation_error(run_id, record.error)
             self._event(run_id, "cancel_unconfirmed", status.detail)
             return self.get(run_id)
         record.state = status.state
@@ -621,7 +643,7 @@ class RunManager:
             "(see docs/roadmap.md). Use the node's own tools for large transfers."
         )
         changes: list[dict] = []
-        if not entries:
+        if not entries and "gpu1_guard" not in record.handle.extra:
             # The script may have written its artifacts next to the sources
             # instead of into $RCF_OUTPUT_DIR. Report what actually changed in
             # the checkout, clearly labelled as a diagnostic.

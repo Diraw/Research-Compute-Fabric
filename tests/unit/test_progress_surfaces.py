@@ -138,6 +138,23 @@ def test_plan_defaults_are_none_not_walltime_or_eta(service, surface):
 
 
 @pytest.mark.parametrize("surface", ["cli", "mcp"])
+def test_gpu1_opt_in(service, surface):
+    if surface == "cli":
+        result = cli("run", "plan", "--project", "demo", "--node", "lab-hpc", "--partition", "gpu",
+                     "--gpus", "1", "--minutes", "1", "--gpu1-guard")
+        assert result.exit_code == 0, result.output
+        request = service.plan_run.call_args.args[0].model_dump()
+    else:
+        payload = mcp_call(build_server(), "compute_plan_run", {
+            "project_id": "demo", "node_id": "lab-hpc", "gpus": 1, "partition": "gpu",
+            "time_minutes": 1, "gpu1_guard": True,
+        })
+        assert payload["ok"]
+        request = service.plan_run.call_args.args[0]
+    assert request["requirements"]["gpu1_guard"] is True
+
+
+@pytest.mark.parametrize("surface", ["cli", "mcp"])
 def test_plan_preserves_params_and_resource_semantics(service, surface):
     if surface == "cli":
         result = cli(
